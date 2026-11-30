@@ -103,31 +103,47 @@ RERANK_BATCH_SIZE = 32
 # GENERATION
 # --------------------------------------------------
 
-# qwen2.5:3b-instruct, not :1.5b.
-#
-# The 1.5b run answered from whatever retrieval ranked first and copied that
-# row's findings into red_flags even when the vignette explicitly denied them,
-# while citing unit ids that were never retrieved. The seven grounding rules
-# were present in the prompt and were simply not executed. A model that cannot
-# follow the schema cannot be used to compare retrieval strategies, because the
-# comparison measures the model's inability rather than the retriever's quality.
-LLM_MODEL = "qwen2.5:3b-instruct"
-LLM_TEMPERATURE = 0.0
+# Select the model to run:
+# "qwen3_8b" or "qwen2_5_14b"
 
-# The old code used 2048 here. Ollama silently truncates from the FRONT of
-# the prompt when num_ctx is exceeded, which means the system prompt -- the
-# anti-hallucination guardrail -- could be discarded before the model ever
-# saw it. 4096 is still small enough to run comfortably in 8 GB alongside
-# the embedder and reranker.
-LLM_CONTEXT_WINDOW = 4096
+ACTIVE_MODEL = "qwen2_5_14b"
+# --------------------------------------------------
+# MODEL PRESETS
+# --------------------------------------------------
 
-# 512, not 384. The 1.5b arm maxed out its budget on SRC4 and the JSON was
-# cut mid-object; parse_json_response caught it, but a caught truncation is
-# still a wasted vignette. 3b-instruct writes longer action lists, so the
-# budget goes up. Prompt plus 512 output still fits 4096 with room to spare.
-LLM_MAX_OUTPUT_TOKENS = 512
+if ACTIVE_MODEL == "qwen3_8b":
+
+    LLM_MODEL = "qwen3:8b"
+    LLM_TEMPERATURE = 0.0
+    LLM_CONTEXT_WINDOW = 4096
+    LLM_MAX_OUTPUT_TOKENS = 512
+    LLM_THINKING = False
+
+    # Preserve existing Qwen3 results.
+    RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "qwen3_8b"
+    RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
+    RESULT_FILE = RESULTS_DIRECTORY_MODEL / "exp_v2_results.jsonl"
+
+
+elif ACTIVE_MODEL == "qwen2_5_14b":
+
+    LLM_MODEL = "qwen2.5:14b"
+    LLM_TEMPERATURE = 0.0
+    LLM_CONTEXT_WINDOW = 4096
+    LLM_MAX_OUTPUT_TOKENS = 512
+    LLM_THINKING = None
+
+    # Separate Qwen2.5 results.
+    RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "qwen2_5_14b"
+    RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
+    RESULT_FILE = RESULTS_DIRECTORY_MODEL / "run_01.jsonl"
+
+
+else:
+    raise ValueError(f"Unknown ACTIVE_MODEL: {ACTIVE_MODEL}")
+
+
 LLM_REQUEST_TIMEOUT = 600.0
 
-# Warn if the assembled prompt is estimated to fill more than this fraction
-# of the context window. Truncation must be loud, not silent.
+# Warn if the assembled prompt is estimated to fill more than this fraction.
 CONTEXT_SAFETY_MARGIN = 0.85

@@ -237,13 +237,21 @@ def main():
 
     print("\nLoading local language model...")
 
-    llm = Ollama(
-        model=config.LLM_MODEL,
-        request_timeout=config.LLM_REQUEST_TIMEOUT,
-        context_window=config.LLM_CONTEXT_WINDOW,
-        temperature=config.LLM_TEMPERATURE,
-        additional_kwargs={"num_predict": config.LLM_MAX_OUTPUT_TOKENS},
-    )
+    llm_kwargs = {
+        "model": config.LLM_MODEL,
+        "request_timeout": config.LLM_REQUEST_TIMEOUT,
+        "context_window": config.LLM_CONTEXT_WINDOW,
+        "temperature": config.LLM_TEMPERATURE,
+        "additional_kwargs": {
+            "num_predict": config.LLM_MAX_OUTPUT_TOKENS
+        },
+    }
+
+    # Apply Qwen3-specific thinking configuration only when required.
+    if config.LLM_THINKING is not None:
+        llm_kwargs["thinking"] = config.LLM_THINKING
+
+    llm = Ollama(**llm_kwargs)
 
     print("Loading hybrid retriever (embedder, BM25, reranker)...")
     retriever = get_retriever()

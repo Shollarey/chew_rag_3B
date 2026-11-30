@@ -24,8 +24,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 
-OUT_PATH = config.RESULTS_DIRECTORY / "results.xlsx"
-
+OUT_PATH = config.RESULT_FILE.with_suffix(".xlsx")
 BASELINE_FILL = PatternFill("solid", fgColor="4472C4")
 RAG_FILL = PatternFill("solid", fgColor="548235")
 SHARED_FILL = PatternFill("solid", fgColor="1F3864")

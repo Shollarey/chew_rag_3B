@@ -1,0 +1,22 @@
+# Vector index: numpy, not chromadb.
+# chromadb pulls chroma-hnswlib, which ships no prebuilt wheel for recent
+# Python on Windows and fails with "Microsoft Visual C++ 14.0 or greater is
+# required". For 232 units an approximate HNSW index buys nothing: an exact
+# matrix multiply over a 232 x 384 float32 array is microseconds, needs no
+# build tools, and cannot drift from the corpus.
+numpy>=1.26
+sentence-transformers>=3.0
+rank-bm25>=0.2.2
+
+# Vignette input
+pandas>=2.0
+openpyxl>=3.1
+
+# LLM client only. The llama_index embeddings, huggingface and chroma vector
+# store packages the old code required are no longer imported anywhere.
+llama-index-core>=0.11.0
+llama-index-llms-ollama>=0.3.0
+
+# sentence-transformers pulls torch in automatically. On Windows, prefer the
+# CPU-only wheel to avoid downloading CUDA libraries you will never use:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu

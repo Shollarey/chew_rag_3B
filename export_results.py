@@ -1,0 +1,328 @@
+"""Export the experiment JSONL log to a simple Excel workbook.
+
+Usage:
+    python export_results.py
+
+Writes results/results.xlsx with two sheets:
+    Results   one row per vignette: the question, then the baseline
+              answer and the RAG answer side by side
+    Summary   run ids, counts, settings actually used
+
+Keeps only the most recent *successful* record for each
+(vignette_id, arm) pair, so re-runs and failed attempts in the
+log do not produce duplicate or empty rows.
+"""
+
+import json
+import re
+from datetime import datetime
+
+import config
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+
+OUT_PATH = config.RESULTS_DIRECTORY / "results.xlsx"
+
+BASELINE_FILL = PatternFill("solid", fgColor="4472C4")
+RAG_FILL = PatternFill("solid", fgColor="548235")
+SHARED_FILL = PatternFill("solid", fgColor="1F3864")
+HEADER_FONT = Font(name="Arial", size=10, bold=True, color="FFFFFF")
+BODY_FONT = Font(name="Arial", size=10)
+BOLD_FONT = Font(name="Arial", size=10, bold=True)
+WRAP = Alignment(vertical="top", wrap_text=True)
+TOP = Alignment(vertical="top", wrap_text=False)
+CENTRE = Alignment(vertical="top", horizontal="center", wrap_text=True)
+
+
+# ----------------------------------------------------------------------
+# PARSING
+# ----------------------------------------------------------------------
+
+def parse_json_response(text):
+    """Pull a JSON object out of the model's reply, tolerating fences."""
+    if not text:
+        return None
+
+    cleaned = re.sub(r"```(?:json)?", "", text.strip()).strip()
+
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        return None
+
+    try:
+        data = json.loads(cleaned[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+
+    return data if isinstance(data, dict) else None
+
+
+# Single implementation, shared with experiment.py. Imported after the local
+# definition above so that this binding wins -- responses.py is authoritative,
+# and the two must agree exactly on what counts as a parsed reply.
+from responses import parse_json_response  # noqa: F811
+
+
+def field(data, key, default=""):
+    if not data:
+        return default
+    value = data.get(key)
+    if value is None:
+        return default
+    if isinstance(value, (list, tuple)):
+        return "\n".join(f"{i}. {item}" for i, item in enumerate(value, 1))
+    return str(value).strip()
+
+
+def answer_cells(record, failure):
+    """The seven answer columns for one arm."""
+    if record is None:
+        return [f"[FAILED] {failure or 'no record'}", "", "", "", "", "", "No"]
+
+    data = parse_json_response(record.get("response"))
+    if data is None:
+        raw = (record.get("response") or "").strip()
+        return [
+            f"[unparsed] {raw[:300]}",
+            "",
+            "",
+            "",
+            raw or "(empty response)",
+            "",
+            "No",
+        ]
+
+    return [
+        field(data, "condition"),
+        field(data, "severity"),
+        field(data, "disposition"),
+        field(data, "red_flags").replace("\n", ", "),
+        field(data, "actions"),
+        field(data, "evidence").replace("\n", ", "),
+        "Yes",
+    ]
+
+
+# ----------------------------------------------------------------------
+# LOAD
+# ----------------------------------------------------------------------
+
+def load_records():
+    """Most recent successful record per (vignette_id, arm)."""
+    if not config.RESULT_FILE.exists():
+        raise SystemExit(f"No results file at {config.RESULT_FILE}. Run experiment.py first.")
+
+    best, failures, run_ids, questions = {}, {}, [], {}
+
+    with open(config.RESULT_FILE, "r", encoding="utf-8") as file:
+        for line in file:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            run_id = record.get("run_id")
+            if run_id and run_id not in run_ids:
+                run_ids.append(run_id)
+
+            vignette_id = str(record.get("vignette_id"))
+            if record.get("vignette"):
+                questions[vignette_id] = record["vignette"]
+
+            key = (vignette_id, record.get("arm"))
+            if record.get("success") is True:
+                best[key] = record
+            else:
+                failures[key] = record.get("error") or "unknown error"
+
+    return best, failures, run_ids, questions
+
+
+def ordered_vignette_ids(best, failures):
+    ids = []
+    for vignette_id, _ in list(best) + list(failures):
+        if vignette_id not in ids:
+            ids.append(vignette_id)
+    return ids
+
+
+# ----------------------------------------------------------------------
+# SHEETS
+# ----------------------------------------------------------------------
+
+COLUMNS = [
+    # (header, width, alignment)
+    ("Vignette", 10, CENTRE),
+    ("Question (vignette)", 58, WRAP),
+    ("Condition", 24, WRAP),
+    ("Severity", 9, CENTRE),
+    ("Disposition", 15, WRAP),
+    ("Red flags", 24, WRAP),
+    ("Actions", 46, WRAP),
+    ("Evidence cited", 22, WRAP),
+    ("JSON", 8, CENTRE),
+    ("Condition", 24, WRAP),
+    ("Severity", 9, CENTRE),
+    ("Disposition", 15, WRAP),
+    ("Red flags", 24, WRAP),
+    ("Actions", 46, WRAP),
+    ("Evidence cited", 22, WRAP),
+    ("JSON", 8, CENTRE),
+    ("Units retrieved (RAG)", 36, WRAP),
+    ("B secs", 8, CENTRE),
+    ("R secs", 8, CENTRE),
+]
+
+
+def build_results_sheet(sheet, best, failures, questions, vignette_ids):
+    last_column = get_column_letter(len(COLUMNS))
+
+    # Row 1: group bands
+    groups = [
+        (1, 2, "VIGNETTE", SHARED_FILL),
+        (3, 9, "BASELINE  (no reference context)", BASELINE_FILL),
+        (10, 16, "RAG  (retrieved reference context)", RAG_FILL),
+        (17, len(COLUMNS), "RETRIEVAL / TIMING", SHARED_FILL),
+    ]
+    for first, last, label, fill in groups:
+        start = get_column_letter(first)
+        end = get_column_letter(last)
+        sheet.merge_cells(f"{start}1:{end}1")
+        cell = sheet[f"{start}1"]
+        cell.value = label
+        cell.fill = fill
+        cell.font = HEADER_FONT
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    # Row 2: column headers
+    for column, (header, width, _) in enumerate(COLUMNS, start=1):
+        cell = sheet.cell(row=2, column=column, value=header)
+        cell.fill = SHARED_FILL
+        cell.font = HEADER_FONT
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        sheet.column_dimensions[get_column_letter(column)].width = width
+
+    sheet.row_dimensions[1].height = 20
+    sheet.row_dimensions[2].height = 30
+    sheet.freeze_panes = "C3"
+
+    row = 3
+    for vignette_id in vignette_ids:
+        baseline = best.get((vignette_id, "baseline"))
+        rag = best.get((vignette_id, "rag"))
+
+        values = [vignette_id, questions.get(vignette_id, "")]
+        values += answer_cells(baseline, failures.get((vignette_id, "baseline")))
+        values += answer_cells(rag, failures.get((vignette_id, "rag")))
+
+        units = [
+            passage.get("unit_id", "")
+            for passage in (rag or {}).get("retrieved_passages") or []
+        ]
+        values.append(", ".join(units))
+
+        for record in (baseline, rag):
+            seconds = (record or {}).get("execution_time_seconds")
+            values.append(round(seconds, 1) if isinstance(seconds, (int, float)) else "")
+
+        for column, value in enumerate(values, start=1):
+            cell = sheet.cell(row=row, column=column, value=value)
+            cell.font = BODY_FONT
+            cell.alignment = COLUMNS[column - 1][2]
+
+        sheet.cell(row=row, column=1).font = BOLD_FONT
+        row += 1
+
+    sheet.auto_filter.ref = f"A2:{last_column}{row - 1}"
+
+
+def build_summary_sheet(sheet, best, failures, run_ids):
+    sheet.column_dimensions["A"].width = 34
+    sheet.column_dimensions["B"].width = 60
+
+    rows = [("Generated", datetime.now().strftime("%Y-%m-%d %H:%M"))]
+    rows.append(("Result file", str(config.RESULT_FILE)))
+    rows.append(("Runs found in log", len(run_ids)))
+    for run_id in run_ids:
+        rows.append(("  run_id", run_id))
+
+    for arm in ("baseline", "rag"):
+        done = len({k for k in best if k[1] == arm})
+        failed = len({k for k in failures if k[1] == arm} - set(best))
+        rows.append((f"{arm.title()} completed", done))
+        rows.append((f"{arm.title()} failed", failed))
+
+    parsed = sum(1 for record in best.values() if parse_json_response(record.get("response")))
+    rows.append(("Responses with valid JSON", f"{parsed} of {len(best)}"))
+
+    model = next(iter(best.values()), {}).get("model_settings") or {}
+    rows.append(("Model", model.get("model", "")))
+    rows.append(("num_ctx", model.get("context_window", "")))
+
+    retrieval = next(
+        (r.get("retrieval_settings") for r in best.values() if r.get("arm") == "rag"), None
+    )
+    if retrieval:
+        rows.append(("Retriever", retrieval.get("retriever", "")))
+        rows.append(("top_k", retrieval.get("top_k", "")))
+        rows.append(("Reranker", retrieval.get("rerank_model") or "disabled"))
+
+    for offset, (label, value) in enumerate(rows, start=1):
+        key_cell = sheet.cell(row=offset, column=1, value=label)
+        key_cell.font = BOLD_FONT
+        key_cell.alignment = TOP
+        value_cell = sheet.cell(row=offset, column=2, value=value)
+        value_cell.font = BODY_FONT
+        value_cell.alignment = WRAP
+
+
+# ----------------------------------------------------------------------
+# MAIN
+# ----------------------------------------------------------------------
+
+def save_workbook(workbook, path):
+    """Save, falling back to a timestamped name if Excel has the file open."""
+    try:
+        workbook.save(path)
+        return path
+    except PermissionError:
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
+        fallback = path.with_name(f"{path.stem}_{stamp}{path.suffix}")
+        workbook.save(fallback)
+        print(f"  {path.name} is locked (still open in Excel?).")
+        print(f"  Wrote {fallback.name} instead.")
+        return fallback
+
+
+def main():
+    best, failures, run_ids, questions = load_records()
+    vignette_ids = ordered_vignette_ids(best, failures)
+
+    if not vignette_ids:
+        raise SystemExit(f"No records found in {config.RESULT_FILE}.")
+
+    workbook = Workbook()
+
+    results_sheet = workbook.active
+    results_sheet.title = "Results"
+    build_results_sheet(results_sheet, best, failures, questions, vignette_ids)
+
+    build_summary_sheet(workbook.create_sheet("Summary"), best, failures, run_ids)
+
+    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    written = save_workbook(workbook, OUT_PATH)
+
+    pairs = len(best)
+    print(f"Wrote {written}")
+    print(f"  {len(vignette_ids)} vignettes, {pairs} of {len(vignette_ids) * 2} responses completed")
+
+
+if __name__ == "__main__":
+    main()

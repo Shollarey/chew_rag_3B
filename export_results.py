@@ -306,8 +306,25 @@ def build_summary_sheet(sheet, best, failures, run_ids):
         rows.append((f"{arm.title()} completed", done))
         rows.append((f"{arm.title()} failed", failed))
 
-    parsed = sum(1 for record in best.values() if parse_json_response(record.get("response")))
-    rows.append(("Responses with valid JSON", f"{parsed} of {len(best)}"))
+    # Three counts, not one. A record can be a completed generation, valid
+    # JSON, or neither -- and clinical evaluation is a separate, later pass.
+    completed = sum(
+        1 for record in best.values()
+        if record.get("generation_success", record.get("success"))
+    )
+    valid = sum(
+        1
+        for record in best.values()
+        if record.get("json_valid", parse_json_response(record.get("response")) is not None)
+    )
+    scored = sum(
+        1 for record in best.values()
+        if record.get("clinical_evaluation_complete")
+    )
+    total = len(best) or 1
+    rows.append(("Generations completed", f"{completed} of {len(best)}"))
+    rows.append(("Responses with valid JSON", f"{valid} of {len(best)}"))
+    rows.append(("Clinically scored", f"{scored} of {len(best)}"))
 
     model = next(iter(best.values()), {}).get("model_settings") or {}
     rows.append(("Model", model.get("model", "")))
@@ -319,7 +336,19 @@ def build_summary_sheet(sheet, best, failures, run_ids):
     if retrieval:
         rows.append(("Retriever", retrieval.get("retriever", "")))
         rows.append(("top_k", retrieval.get("top_k", "")))
-        rows.append(("Reranker", retrieval.get("rerank_model") or "disabled"))
+        rows.append((
+            "Reranker",
+            f"{retrieval.get('rerank_model') or 'not loaded'} "
+            f"(mode {retrieval.get('rerank_mode', 'n/a')})",
+        ))
+        rows.append(("Parent context", retrieval.get("parent_context_mode", "")))
+        rows.append(("Multi-query", retrieval.get("multi_query_enabled", "")))
+        rows.append(("MMR", retrieval.get("mmr_enabled", "")))
+        rows.append(("Token counter", retrieval.get("token_counter", "")))
+        rows.append((
+            "Prompt budget (tokens)",
+            retrieval.get("assembly_budget_tokens", ""),
+        ))
 
     for offset, (label, value) in enumerate(rows, start=1):
         key_cell = sheet.cell(row=offset, column=1, value=label)

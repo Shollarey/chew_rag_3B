@@ -28,6 +28,8 @@ from llama_index.llms.ollama import Ollama
 
 import config
 from context_assembly import assemble_context, estimate_tokens
+from query_expansion import expand_queries
+from tokens import counter_name
 from prompts import SYSTEM_PROMPT, build_prompt
 from responses import check_evidence, parse_json_response
 from retrieval import get_retriever
@@ -219,15 +221,30 @@ def main():
         "require_eligibility": config.REQUIRE_ELIGIBILITY,
         "normalise_evidence_ids": config.NORMALISE_EVIDENCE_IDS,
         "assembly_budget_tokens": None,
+        "parent_context_mode": config.PARENT_CONTEXT_MODE,
+        "parent_context_max_chapters": config.PARENT_CONTEXT_MAX_CHAPTERS,
+        "parent_context_max_tokens": config.PARENT_CONTEXT_MAX_TOKENS,
+        "multi_query_enabled": config.MULTI_QUERY_ENABLED,
+        "multi_query_max_queries": config.MULTI_QUERY_MAX_QUERIES,
+        "mmr_enabled": config.MMR_ENABLED,
+        "mmr_lambda": config.MMR_LAMBDA,
+        "token_counter": counter_name(),
     }
 
-    budget_tokens = int(config.LLM_CONTEXT_WINDOW * config.CONTEXT_SAFETY_MARGIN)
+    # Reserve for the model's own answer explicitly instead of shaving a
+    # percentage off the window and hoping. The old 0.85 margin gave 3,481
+    # tokens of prompt room and treated the reply as free.
+    reserve_tokens = config.LLM_MAX_OUTPUT_TOKENS + config.ASSEMBLY_SAFETY_TOKENS
+    budget_tokens = config.LLM_CONTEXT_WINDOW - reserve_tokens
     at_risk = 0
 
     print("\nStarting experiment...")
     print(f"Model:     {config.LLM_MODEL}")
     print(f"num_ctx:   {config.LLM_CONTEXT_WINDOW}")
-    print(f"Prompt budget: ~{budget_tokens} tokens")
+    print(f"Prompt budget: {budget_tokens} tokens "
+          f"({config.LLM_CONTEXT_WINDOW} window - {config.LLM_MAX_OUTPUT_TOKENS} reply "
+          f"- {config.ASSEMBLY_SAFETY_TOKENS} slack)")
+    print(f"Token counter: {counter_name()}")
     print(f"Top K:     {config.TOP_K}")
     print(f"Output:    {config.RESULT_FILE}")
     print("=" * 62)
@@ -281,6 +298,9 @@ def main():
                 "retrieved_passages": [],
                 "response": None,
                 "execution_time_seconds": None,
+                "generation_success": False,
+                "json_valid": False,
+                "clinical_evaluation_complete": None,
                 "success": False,
                 "error": None,
             }
@@ -289,14 +309,22 @@ def main():
                 response, elapsed = generate_response(llm, full_prompt)
                 record["response"] = response
                 record["execution_time_seconds"] = elapsed
+
+                record["generation_success"] = True
                 record["parsed"] = parse_json_response(response)
-                if record["parsed"] is None:
+                record["json_valid"] = record["parsed"] is not None
+                record["clinical_evaluation_complete"] = None
+
+                if not record["json_valid"]:
                     record["parse_error"] = "response is not valid JSON"
                     print("  WARNING: baseline response is not valid JSON.")
-                record["success"] = True
+                record["success"] = record["generation_success"]
                 print(f"  Baseline done in {elapsed:.1f}s.")
             except Exception as error:
                 record["error"] = str(error)
+                record["generation_success"] = False
+                record["json_valid"] = False
+                record["clinical_evaluation_complete"] = None
                 print(f"  Baseline failed: {error}")
 
             save_result(record)
@@ -332,6 +360,10 @@ def main():
                 )
                 retrieval_settings["assembly_budget_tokens"] = available
 
+            query_variants = expand_queries(vignette_text)
+            parents = [unit.unit_id for unit in retrieved
+                       if getattr(unit, "is_parent_context", False)]
+
             reference_context, dropped = assemble_context(
                 retrieved, budget_tokens=available
             )
@@ -366,6 +398,9 @@ def main():
                 "retrieved_passages": [],
                 "response": None,
                 "execution_time_seconds": None,
+                "generation_success": False,
+                "json_valid": False,
+                "clinical_evaluation_complete": None,
                 "success": False,
                 "error": f"Retrieval failed: {error}",
             })
@@ -405,9 +440,14 @@ def main():
             "prompt_truncation_risk": truncation_risk,
             "evidence_token_estimate": evidence_tokens,
             "passages_dropped_for_budget": dropped,
+            "query_variants": query_variants,
+            "parent_context_units": parents,
             "retrieved_passages": passages,
             "response": None,
             "execution_time_seconds": None,
+            "generation_success": False,
+            "json_valid": False,
+            "clinical_evaluation_complete": None,
             "success": False,
             "error": None,
         }
@@ -416,8 +456,17 @@ def main():
             response, elapsed = generate_response(llm, full_prompt)
             record["response"] = response
             record["execution_time_seconds"] = elapsed
+
+            # Three separate facts, because they fail separately. A reply can
+            # arrive intact and not be JSON; it can be valid JSON and still be
+            # clinically wrong; and clinical scoring happens later, by a person
+            # or a rubric, so it starts as None rather than being assumed true.
+            record["generation_success"] = True
             record["parsed"] = parse_json_response(response)
-            if record["parsed"] is None:
+            record["json_valid"] = record["parsed"] is not None
+            record["clinical_evaluation_complete"] = None
+
+            if not record["json_valid"]:
                 record["parse_error"] = "response is not valid JSON"
                 print("  WARNING: RAG response is not valid JSON.")
             else:
@@ -431,10 +480,13 @@ def main():
                 total = record["evidence_check"]["total"]
                 if total and resolved < total:
                     print(f"  Evidence ids resolved: {resolved}/{total}.")
-            record["success"] = True
+            record["success"] = record["generation_success"]
             print(f"  RAG done in {elapsed:.1f}s.")
         except Exception as error:
             record["error"] = str(error)
+            record["generation_success"] = False
+            record["json_valid"] = False
+            record["clinical_evaluation_complete"] = None
             print(f"  RAG generation failed: {error}")
 
         save_result(record)

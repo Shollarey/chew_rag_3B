@@ -168,6 +168,46 @@ audited selection exactly, `off` reproduces the fusion order exactly, and
 default is `off` and not a narrow window — a window wide enough to be worth
 having is wide enough to recreate the failure.
 
+### Result on all 32
+
+`compare_rerank.py --modes off full` was run on 2 Dec. The two policies produce
+the same result in 2 of 32 vignettes and a different selection in 30, so this
+is not a marginal tuning choice — it decides most answers.
+
+The clearest evidence is which chapters each policy spends its window on,
+counted across all 32 vignettes:
+
+| Chapter | off | full |
+|---|---|---|
+| 2.10 MALNUTRITION | 11 | 3 |
+| 2.17 WATER (diarrhoea variant) | 6 | 1 |
+| 2.7 VOMITING | 1 | 14 |
+| 2.20 EAR, NOSE AND THROAT | 0 | 6 |
+| 2.12 MEASLES | 5 | 7 |
+
+That is a coherent bias, not noise: the cross-encoder pulls the window towards
+vomiting and ENT and away from malnutrition and the water/diarrhoea variant. On
+the four vignettes where the correct row is known from the audit, `off` places
+it at positions 1, 4, 1 and 4 and `full` does not retrieve it at all in any of
+the four.
+
+Dilution is the same under both (2.53 versus 2.59 distinct chapters per
+window), which matters for how the earlier finding is read: the reranker is not
+scattering the answer across many chapters, it is substituting one wrong
+chapter for the right one and doing so consistently. That is why its scores
+looked like a weak model rather than an inverted one.
+
+Neither policy is good in absolute terms — `off` is simply the fused order,
+which was never tuned, and it still misses the target chapter in roughly a
+third of the vignettes. The honest reading is that `off` is a better *base* to
+improve on, not that it is correct. `RERANK_MODE = "off"` stays the default.
+
+One containment worth trying before the reranker is abandoned permanently: cap
+how far it may promote a unit relative to its fusion position
+(`RERANK_MAX_PROMOTION`), so a row fused at 15 cannot land at 1. The attractor
+rows in the dump all made jumps of that size, and a promotion cap would have
+blocked every one of them while leaving the reranker free to reorder the head.
+
 ### How to settle it on all 32
 
 `compare_rerank.py` runs the same retrieval under each policy and reports

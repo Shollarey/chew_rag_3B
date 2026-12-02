@@ -37,7 +37,9 @@ from sentence_transformers import CrossEncoder, SentenceTransformer
 
 import config
 from dataloader import load_units
+from query_expansion import expand_queries
 from ranking import apply_rerank
+from tokens import truncate_to_tokens
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[./-][a-z0-9]+)*")
 
@@ -64,6 +66,9 @@ class RetrievedUnit:
     similarity: float = None
     order: int = 0
     is_conflict_expansion: bool = False
+    is_parent_context: bool = False
+    parent_of: list = None
+    parent_truncated: bool = False
 
     @property
     def block_type(self):
@@ -97,6 +102,9 @@ class RetrievedUnit:
             "rerank_score": self.rerank_score,
             "similarity": self.similarity,
             "is_conflict_expansion": self.is_conflict_expansion,
+            "is_parent_context": self.is_parent_context,
+            "parent_of": list(self.parent_of or []),
+            "parent_truncated": self.parent_truncated,
             "text": self.text,
         }
 
@@ -142,6 +150,9 @@ class HybridRetriever:
             unit_id: (units_by_id[unit_id]["text"], units_by_id[unit_id])
             for unit_id in self.ids
         }
+
+        # Unit id -> row in self.embeddings, for MMR and for parent lookup.
+        self.row_of = {unit_id: index for index, unit_id in enumerate(self.ids)}
 
         self._conflict_members = defaultdict(list)
         for unit_id, meta in zip(self.ids, self.metas):
@@ -204,24 +215,31 @@ class HybridRetriever:
 
     def fuse(self, vector_hits, bm25_hits, k):
         """Reciprocal rank fusion over the two ranked lists."""
-        scores = defaultdict(float)
-        vector_rank = {}
-        bm25_rank = {}
-
-        for rank, (unit_id, _) in enumerate(vector_hits, start=1):
-            scores[unit_id] += 1.0 / (config.RRF_K + rank)
-            vector_rank[unit_id] = rank
-
-        for rank, unit_id in enumerate(bm25_hits, start=1):
-            scores[unit_id] += 1.0 / (config.RRF_K + rank)
-            bm25_rank[unit_id] = rank
-
-        ordered = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)[:k]
-
+        vector_rank = {unit_id: rank for rank, (unit_id, _) in enumerate(vector_hits, start=1)}
+        bm25_rank = {unit_id: rank for rank, unit_id in enumerate(bm25_hits, start=1)}
+        fused = self.fuse_many([vector_hits, bm25_hits], k)
         return [
             (unit_id, score, vector_rank.get(unit_id), bm25_rank.get(unit_id))
-            for unit_id, score in ordered
+            for unit_id, score in fused
         ]
+
+    def fuse_many(self, rank_lists, k):
+        """RRF across any number of ranked lists.
+
+        Multi-query retrieval produces one list per query formulation, and RRF
+        is what makes that safe to add: a unit that several phrasings agree on
+        rises, and the original query's ordering is not overwritten by a
+        variant. Lists are (unit_id, score) or unit_id sequences.
+        """
+        scores = defaultdict(float)
+
+        for hits in rank_lists:
+            for rank, item in enumerate(hits, start=1):
+                unit_id = item[0] if isinstance(item, tuple) else item
+                scores[unit_id] += 1.0 / (config.RRF_K + rank)
+
+        ordered = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)[:k]
+        return [(unit_id, score) for unit_id, score in ordered]
 
     # --------------------------------------------------
     # RERANKING
@@ -320,16 +338,34 @@ class HybridRetriever:
         fused = self.fuse(vector_hits, bm25_hits, candidate_k)
         similarity = dict(vector_hits)
 
+        # Provenance of the ORIGINAL query is what a reviewer wants in the
+        # record; the expanded phrasings only affect the fusion score.
+        vector_rank = {}
+        bm25_rank = {}
+        if queries:
+            first = 0
+            if mode in ("vector", "hybrid"):
+                vector_rank = {
+                    unit_id: rank
+                    for rank, (unit_id, _) in enumerate(rank_lists[first], start=1)
+                }
+                first += 1
+            if mode in ("bm25", "hybrid") and len(rank_lists) > first:
+                bm25_rank = {
+                    unit_id: rank
+                    for rank, unit_id in enumerate(rank_lists[first], start=1)
+                }
+
         candidates = []
-        for order, (unit_id, score, v_rank, b_rank) in enumerate(fused):
+        for order, (unit_id, score) in enumerate(fused):
             text, meta = self.by_id[unit_id]
             candidates.append(
                 RetrievedUnit(
                     unit_id=unit_id,
                     text=text,
                     metadata=meta,
-                    vector_rank=v_rank,
-                    bm25_rank=b_rank,
+                    vector_rank=vector_rank.get(unit_id),
+                    bm25_rank=bm25_rank.get(unit_id),
                     fusion_score=score,
                     similarity=similarity.get(unit_id),
                     order=order,
@@ -396,6 +432,144 @@ class HybridRetriever:
 
 
     # --------------------------------------------------
+    # EVIDENCE SELECTION: MMR
+    # --------------------------------------------------
+
+    def _mmr_select(self, candidates, top_k, lambda_=None):
+        """Pick complementary evidence instead of near-duplicates.
+
+        Sibling rows and reworded criteria are highly similar to one another,
+        so a pure relevance window can spend three of five slots saying the
+        same thing. MMR trades a little relevance for coverage.
+
+        Relevance comes from rank position rather than the reranker's score:
+        those scores are not comparable between queries (they sat in a -1 to -8
+        band on this corpus), and MMR only needs a monotone preference.
+        """
+        import numpy as np
+
+        if len(candidates) <= top_k:
+            return list(candidates)
+
+        lambda_ = config.MMR_LAMBDA if lambda_ is None else lambda_
+
+        rows = [
+            self.row_of.get(unit.unit_id) for unit in candidates
+        ]
+        vectors = np.asarray(
+            [self.embeddings[row] if row is not None else None for row in rows]
+        )
+
+        relevance = 1.0 / (1.0 + np.arange(len(candidates)))
+
+        chosen = []
+        remaining = list(range(len(candidates)))
+
+        while remaining and len(chosen) < top_k:
+            best_index = None
+            best_score = None
+            for index in remaining:
+                redundancy = 0.0
+                if chosen and vectors[index] is not None:
+                    similarity = np.asarray(
+                        [float(vectors[index] @ vectors[other])
+                         for other in chosen if vectors[other] is not None]
+                    )
+                    if similarity.size:
+                        redundancy = float(similarity.max())
+                score = lambda_ * relevance[index] - (1 - lambda_) * redundancy
+                if best_score is None or score > best_score:
+                    best_score = score
+                    best_index = index
+            chosen.append(best_index)
+            remaining.remove(best_index)
+
+        return [candidates[index] for index in chosen]
+
+    # --------------------------------------------------
+    # PARENT-CHILD CONTEXT
+    # --------------------------------------------------
+
+    def _is_parent_block(self, unit_id):
+        """A chapter overview. Kept out of the candidate race in attach mode.
+
+        A parent is context, not evidence: it carries no decision row, and
+        letting it compete is exactly what buried its own rows in the audited
+        run. In "compete" mode it stays in the pool.
+        """
+        if config.PARENT_CONTEXT_MODE != "attach":
+            return False
+        entry = self.by_id.get(unit_id)
+        if not entry:
+            return False
+        return entry[1].get("block_type") == "chapter_context"
+
+    def _parent_unit(self, unit):
+        """The chapter overview a decision row belongs to, or None."""
+        chapter = unit.metadata.get("chapter_id")
+        variant = unit.metadata.get("variant") or "base"
+        if not chapter:
+            return None
+        parent_id = f"{chapter}::{variant}::context"
+        entry = self.by_id.get(parent_id)
+        if not entry:
+            return None
+
+        text, meta = entry
+        trimmed, truncated = truncate_to_tokens(
+            text, config.PARENT_CONTEXT_MAX_TOKENS
+        )
+
+        return RetrievedUnit(
+            unit_id=parent_id,
+            text=trimmed,
+            metadata=dict(meta),
+            is_conflict_expansion=False,
+            is_parent_context=True,
+            parent_of=[unit.unit_id],
+            parent_truncated=truncated,
+        )
+
+    def _attach_parent_context(self, units, limit=None, enabled=None):
+        """Append the parent section of the rows that were selected.
+
+        One parent per distinct chapter, capped, and never the parent of a
+        conflict sibling -- the sibling is there to disagree, and hanging it
+        under a section heading would present the disagreement as settled.
+        """
+        if enabled is None:
+            enabled = config.PARENT_CONTEXT_MODE == "attach"
+        if not enabled:
+            return units
+
+        limit = (
+            config.PARENT_CONTEXT_MAX_CHAPTERS if limit is None else limit
+        )
+        if limit <= 0:
+            return units
+
+        parents = []
+        seen = set()
+
+        for unit in units:
+            if unit.is_conflict_expansion or unit.is_parent_context:
+                continue
+            parent = self._parent_unit(unit)
+            if parent is None:
+                continue
+            if parent.unit_id in seen:
+                for existing in parents:
+                    if existing.unit_id == parent.unit_id:
+                        existing.parent_of.append(unit.unit_id)
+                continue
+            if len(parents) >= limit:
+                continue
+            seen.add(parent.unit_id)
+            parents.append(parent)
+
+        return units + parents
+
+    # --------------------------------------------------
     # PUBLIC ENTRY POINT
     # --------------------------------------------------
 
@@ -455,6 +629,8 @@ class HybridRetriever:
         mode="hybrid",
         expand_conflicts=None,
         rerank_mode=None,
+        multi_query=None,
+        parent_context=None,
     ):
         """mode is 'hybrid', 'vector' or 'bm25'.
 
@@ -469,32 +645,62 @@ class HybridRetriever:
         if not query:
             raise ValueError("Empty query.")
 
-        if mode == "vector":
-            vector_hits = self.vector_search(query, candidate_k)
-            bm25_hits = []
-        elif mode == "bm25":
-            vector_hits = []
-            bm25_hits = self.bm25_search(query, candidate_k)
-        elif mode == "hybrid":
-            vector_hits = self.vector_search(query, candidate_k)
-            bm25_hits = self.bm25_search(query, candidate_k)
-        else:
-            raise ValueError(f"Unknown mode: {mode}")
+        # Controlled multi-query retrieval. The original query is first and is
+        # the only one the model ever sees; the rest are clinically equivalent
+        # phrasings fused through RRF, so agreement between phrasings moves a
+        # unit up rather than letting any one phrasing decide.
+        queries = expand_queries(query, enabled=multi_query)
 
-        fused = self.fuse(vector_hits, bm25_hits, candidate_k)
+        rank_lists = []
+        similarity = {}
 
-        similarity = dict(vector_hits)
+        for variant in queries:
+            if mode in ("vector", "hybrid"):
+                vector_hits = self.vector_search(variant, candidate_k)
+                rank_lists.append(vector_hits)
+                similarity.update(dict(vector_hits))
+            if mode in ("bm25", "hybrid"):
+                rank_lists.append(self.bm25_search(variant, candidate_k))
+            if mode not in ("vector", "bm25", "hybrid"):
+                raise ValueError(f"Unknown mode: {mode}")
+
+        fused = self.fuse_many(rank_lists, candidate_k)
+        # Parent overviews are context, not candidates: in attach mode they are
+        # removed here and re-attached to whatever rows win, which is the whole
+        # point of parent-child retrieval.
+        fused = [
+            (unit_id, score) for unit_id, score in fused
+            if not self._is_parent_block(unit_id)
+        ][:candidate_k]
+
+        # Provenance of the ORIGINAL query is what a reviewer wants in the
+        # record; the expanded phrasings only affect the fusion score.
+        vector_rank = {}
+        bm25_rank = {}
+        if queries:
+            first = 0
+            if mode in ("vector", "hybrid"):
+                vector_rank = {
+                    unit_id: rank
+                    for rank, (unit_id, _) in enumerate(rank_lists[first], start=1)
+                }
+                first += 1
+            if mode in ("bm25", "hybrid") and len(rank_lists) > first:
+                bm25_rank = {
+                    unit_id: rank
+                    for rank, unit_id in enumerate(rank_lists[first], start=1)
+                }
 
         candidates = []
-        for order, (unit_id, score, v_rank, b_rank) in enumerate(fused):
+        for order, (unit_id, score) in enumerate(fused):
             text, meta = self.by_id[unit_id]
             candidates.append(
                 RetrievedUnit(
                     unit_id=unit_id,
                     text=text,
                     metadata=meta,
-                    vector_rank=v_rank,
-                    bm25_rank=b_rank,
+                    vector_rank=vector_rank.get(unit_id),
+                    bm25_rank=bm25_rank.get(unit_id),
                     fusion_score=score,
                     similarity=similarity.get(unit_id),
                     order=order,
@@ -518,15 +724,20 @@ class HybridRetriever:
             mode=rerank_mode,
         )
 
-        selected = self._select(candidates, top_k)
+        if config.MMR_ENABLED:
+            selected = self._mmr_select(candidates, top_k)
+        else:
+            selected = self._select(candidates, top_k)
 
         for position, unit in enumerate(selected, start=1):
             unit.order = position
 
         if expand_conflicts is False:
-            return selected
+            return self._attach_parent_context(selected, enabled=parent_context)
 
-        return self._expand_open_conflicts(selected)
+        return self._attach_parent_context(
+            self._expand_open_conflicts(selected), enabled=parent_context
+        )
 
 
 # --------------------------------------------------

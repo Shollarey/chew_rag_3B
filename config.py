@@ -217,3 +217,42 @@ NORMALISE_EVIDENCE_IDS = True
 # The eligibility block costs roughly 60-90 output tokens on top of the
 # existing six keys. 512 was already tight enough to truncate mid-object.
 LLM_MAX_OUTPUT_TOKENS = 768
+
+# --------------------------------------------------
+# STAGED RETRIEVAL AND CONTEXT ASSEMBLY
+# --------------------------------------------------
+# The four settings below separate retrieval into the stages the audit kept
+# collapsing into one: what is a candidate, what gets ranked, what is evidence,
+# and what extra context that evidence needs.
+
+# Token counting. "auto" uses tiktoken's cl100k_base when it is installed, and
+# falls back to characters/3.5 otherwise. cl100k is not qwen2.5's tokenizer, so
+# it is a closer proxy rather than an exact count; the name of the counter that
+# produced a number is written onto every record.
+TOKENIZER = "auto"
+
+# How a decision row gets its parent section. "attach" keeps chapter overviews
+# out of the candidate race entirely and attaches the parent of the rows that
+# won, capped below. "compete" is the audited behaviour, where an overview
+# outranks its own rows and eats a slot.
+PARENT_CONTEXT_MODE = "attach"
+
+# At most this many parent sections, and this many tokens each. A parent is
+# orientation -- section heading and classification -- not a second evidence
+# block, so it is truncated on a line boundary rather than left whole.
+PARENT_CONTEXT_MAX_CHAPTERS = 1
+PARENT_CONTEXT_MAX_TOKENS = 350
+
+# Controlled multi-query retrieval. The vignette's own wording is kept as the
+# first query and is the only text the model sees; the extra queries substitute
+# guideline vocabulary for phrases already present. See query_expansion.py.
+# This is the only lever that reaches SRC19's pneumonia row, which no ordering
+# of the single-query pool can surface (it sits at rank 17 of 20).
+MULTI_QUERY_ENABLED = True
+MULTI_QUERY_MAX_QUERIES = 3
+
+# Maximal marginal relevance over the selected evidence, so the window covers
+# different decision elements instead of three rewordings of one. Off by
+# default: it should be measured (experiment R4), not assumed.
+MMR_ENABLED = False
+MMR_LAMBDA = 0.7

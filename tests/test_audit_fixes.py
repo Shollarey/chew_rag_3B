@@ -15,7 +15,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
 from context_assembly import assemble_context, estimate_tokens
+from query_expansion import expand_queries
 from ranking import apply_rerank
+from tokens import count_tokens, truncate_to_tokens
 from responses import canonicalise_unit_id, check_evidence
 
 
@@ -166,6 +168,117 @@ check("one passage is never dropped to nothing", survived.strip() != "")
 
 
 # --------------------------------------------------
+# 4. CONTROLLED QUERY EXPANSION
+# --------------------------------------------------
+
+print("\nQuery expansion")
+
+q = "An 11-month-old with watery stools and lower chest in-drawing, RR 56/min."
+variants = expand_queries(q)
+check("the original query stays first", variants[0] == q)
+check("a positive finding expands", len(variants) > 1, variants)
+check(
+    "the expansion matches the guideline's wording",
+    any("lower chest wall indrawing" in v for v in variants[1:]),
+    variants[1:],
+)
+check(
+    "the cap is respected",
+    len(variants) <= config.MULTI_QUERY_MAX_QUERIES,
+    len(variants),
+)
+check(
+    "no variant invents a numeric finding",
+    all("56" in v for v in variants),
+    variants,
+)
+
+negated = "A 24-month-old, MUAC 11.2 cm. No oedema. Temperature 38.6 C."
+neg_variants = expand_queries(negated)
+check(
+    "a negated finding does not expand",
+    not any("kwashiorkor" in v for v in neg_variants),
+    neg_variants,
+)
+check(
+    "an unrelated positive finding still expands",
+    any("marasmic" in v for v in neg_variants),
+    neg_variants,
+)
+
+check(
+    "a vignette with nothing to expand returns one query",
+    len(expand_queries("A child with a mild rash for one day.")) == 1,
+)
+
+off = expand_queries(q, limit=1)
+check("limit=1 disables expansion", off == [q])
+
+
+# --------------------------------------------------
+# 5. PARENT SECTION RENDERING
+# --------------------------------------------------
+
+print("\nParent section")
+
+class Parent(Unit):
+    def __init__(self, unit_id, chars=400):
+        super().__init__(unit_id, block_type="chapter_context", chars=chars)
+        self.is_parent_context = True
+        self.parent_of = ["2.3::base::row1::I"]
+        self.parent_truncated = False
+
+
+parents = [Unit("2.3::base::row1::I", chars=400), Parent("2.3::base::context")]
+context, dropped = assemble_context(parents, budget_tokens=None)
+check("the parent is rendered under its own header", "[PARENT SECTION" in context)
+check(
+    "the parent is labelled as orientation, not findings",
+    "not this patient's findings" in context,
+)
+check("the parent names the row it belongs to", "2.3::base::row1::I" in context)
+
+context, dropped = assemble_context(parents, budget_tokens=count_tokens(context) // 2)
+check(
+    "the parent is sacrificed before the decision row",
+    dropped and "context" in dropped[0],
+    dropped,
+)
+
+# A parent that does not fit whole should shrink rather than vanish.
+big = [Unit("2.3::base::row1::I", chars=400), Parent("2.3::base::context", chars=3000)]
+whole, _ = assemble_context(list(big), budget_tokens=None)
+pressured, dropped_here = assemble_context(
+    list(big), budget_tokens=estimate_tokens(whole) - 80
+)
+check(
+    "a parent is trimmed before it is dropped",
+    "[PARENT SECTION" in pressured and dropped_here == [],
+    dropped_here,
+)
+check(
+    "the trimmed parent says so",
+    "truncated for length" in pressured,
+    pressured[-140:],
+)
+check(
+    "the decision row survives the squeeze",
+    "2.3::base::row1::I" in pressured,
+)
+check(
+    "the squeeze respects the budget",
+    estimate_tokens(pressured) <= estimate_tokens(whole) - 80,
+    estimate_tokens(pressured),
+)
+
+long_text = "line one\n" * 400
+trimmed, was_truncated = truncate_to_tokens(long_text, 50)
+check("truncation reports itself", was_truncated)
+check("truncation respects the limit", count_tokens(trimmed) <= 50, count_tokens(trimmed))
+check("truncation cuts on a line boundary", trimmed.endswith("line one"), trimmed[-20:])
+
+
+# --------------------------------------------------
 # 4. RERANK AUTHORITY
 # --------------------------------------------------
 
@@ -264,6 +377,14 @@ for name in (
     "LLM_MAX_OUTPUT_TOKENS",
     "RERANK_MODE",
     "RERANK_WINDOW",
+    "TOKENIZER",
+    "PARENT_CONTEXT_MODE",
+    "PARENT_CONTEXT_MAX_CHAPTERS",
+    "PARENT_CONTEXT_MAX_TOKENS",
+    "MULTI_QUERY_ENABLED",
+    "MULTI_QUERY_MAX_QUERIES",
+    "MMR_ENABLED",
+    "MMR_LAMBDA",
 ):
     check(f"config.{name} exists", hasattr(config, name))
 

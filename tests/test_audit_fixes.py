@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
 from context_assembly import assemble_context, estimate_tokens
+from ranking import apply_rerank
 from responses import canonicalise_unit_id, check_evidence
 
 
@@ -165,6 +166,90 @@ check("one passage is never dropped to nothing", survived.strip() != "")
 
 
 # --------------------------------------------------
+# 4. RERANK AUTHORITY
+# --------------------------------------------------
+
+class Scored:
+    """A candidate with a fusion position and a rerank score."""
+
+    def __init__(self, unit_id, order, rerank_score):
+        self.unit_id = unit_id
+        self.order = order
+        self.rerank_score = rerank_score
+
+
+def rerank_by_score(units):
+    return sorted(units, key=lambda unit: unit.rerank_score, reverse=True)
+
+
+def pool(fusion):
+    return [Scored(uid, position, score) for position, (uid, score) in enumerate(fusion)]
+
+
+print("\nRerank authority")
+
+# Fusion order and cross-encoder scores, both read off the SRC29 dump. This is
+# the vignette where fusion had the answer and the reranker buried it.
+SRC29_FUSION = [
+    ("2.10::base::row1::I", -6.767),
+    ("2.10::base::row2::II", -6.620),
+    ("2.14::base::row3::III", -4.858),
+    ("2.14::base::row1::i", -5.051),
+    ("2.29::base::row3::iii", -6.166),
+    ("2.11::base::row4::IV", -6.371),
+    ("2.20::numbered_revision::row12::XII", -5.933),
+]
+
+off = apply_rerank("q", pool(SRC29_FUSION), rerank_by_score, mode="off")
+check(
+    "off keeps fusion order",
+    [unit.unit_id for unit in off] == [uid for uid, _ in SRC29_FUSION],
+    off,
+)
+
+called = []
+full = apply_rerank(
+    "q", pool(SRC29_FUSION), rerank_by_score, mode="full"
+)
+check(
+    "full reproduces the audited ordering",
+    full[0].unit_id == "2.14::base::row3::III"
+    and all(unit.unit_id != "2.10::base::row1::I" for unit in full[:5]),
+    [unit.unit_id for unit in full[:5]],
+)
+check(
+    "full loses both malnutrition rows from the window",
+    not {"2.10::base::row1::I", "2.10::base::row2::II"} & {u.unit_id for u in full[:4]},
+)
+
+narrow = apply_rerank(
+    "q", pool(SRC29_FUSION), rerank_by_score, mode="window", window=4
+)
+check(
+    "window only reorders inside the window",
+    [unit.unit_id for unit in narrow[4:]] == [uid for uid, _ in SRC29_FUSION[4:]],
+    narrow,
+)
+check(
+    "window still cannot promote from outside it",
+    "2.10::base::row1::I" in {unit.unit_id for unit in narrow},
+)
+
+check(
+    "a missing rerank_fn falls back to fusion",
+    [unit.unit_id for unit in apply_rerank("q", pool(SRC29_FUSION), None, mode="full")]
+    == [uid for uid, _ in SRC29_FUSION],
+)
+
+try:
+    apply_rerank("q", pool(SRC29_FUSION), rerank_by_score, mode="sideways")
+except ValueError:
+    check("an unknown mode is refused", True)
+else:
+    check("an unknown mode is refused", False)
+
+
+# --------------------------------------------------
 # 4. CONFIG CONTRACT
 # --------------------------------------------------
 
@@ -177,6 +262,8 @@ for name in (
     "REQUIRE_ELIGIBILITY",
     "NORMALISE_EVIDENCE_IDS",
     "LLM_MAX_OUTPUT_TOKENS",
+    "RERANK_MODE",
+    "RERANK_WINDOW",
 ):
     check(f"config.{name} exists", hasattr(config, name))
 

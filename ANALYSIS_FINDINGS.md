@@ -115,6 +115,72 @@ and `.venv` is a Windows environment. So the retrieval-side changes are
 compile-checked and logic-tested, not run. The first real run should be treated
 as the measurement.
 
+## What the candidate-pool dump added (2 Dec)
+
+`diagnose_candidates.py` was run on the four vignettes whose correct row went
+missing. Because it prints the pool before selection, it settled the question
+the audit could not: whether the right row was never retrieved or was retrieved
+and lost. Neither, as it turns out — it was retrieved and then actively
+demoted, by the reranker.
+
+| Vignette | Top 4 by fusion | Top 4 as run |
+|---|---|---|
+| SRC18 | 2.6::row2::II (dehydration, Plan C), 2.6::row3::III, 2.6::row4::IV, 2.7::row2::II | 2.7::row4::IV (obstruction), 2.6::row4::IV (no dehydration), 2.7::row2::II, 2.6::row3::III |
+| SRC19 | 2.6::row2::II, 2.6::row3::III, 2.6::row4::IV, 2.17::WATER::row8::II. | 2.7::row4::IV, 2.7::row6::VI, 2.7::row2::II, 2.6::row3::III |
+| SRC29 | 2.10::row1::I (complicated SAM), 2.10::row2::II (SAM), 2.14::row3::III, 2.14::row1::i | 2.14::row3::III, 2.14::row1::i, 2.20::row12::XII (ENT, mild), 2.29::row3::iii |
+| SRC32 | 2.11::row4::IV (SAM), 2.6::row10::X, 2.10::row2::II, 2.10::row1::I | 2.20::row12::XII (ENT, mild), 2.3::row4::IV (URTI), 2.6::row10::X, 2.10::row3::III |
+
+Three of the four went the same way. In SRC18, SRC29 and SRC32 the fusion order
+already held the right chapter in the top four and the cross-encoder removed
+it; SRC29 is the clearest, where fusion ranked the two malnutrition rows first
+and second, the reranker moved them to 7 and 11, and the run applied a row
+labelled "mild condition" from the ear-nose-throat chapter to a child with
+bilateral pitting oedema and a weight below the curve. SRC32 promoted the same
+ENT row to rank 1 independently, for a different presentation. A model that
+systematically prefers a minor ENT row over severe malnutrition is not a weak
+signal, it is an inverted one — which is also what the "compressed scores, -1
+to -8" observation was really reporting.
+
+Every needed row was inside the 20-deep pool in all four vignettes, so this
+also closes the TOP_K question for good: widening the window would only give
+the cross-encoder more candidates to misorder.
+
+SRC19 is the exception and does not fit that explanation. The pneumonia row
+(2.5::base::row1::I) sits at fusion rank ~17 and rerank rank 17 of 20, so no
+ordering ever had it. The vignette's diarrhoea findings dominate the query and
+the respiratory findings never get a vote. That is query construction, and its
+fix is a second retrieval pass keyed on the uncovered problem, not a better
+ranker.
+
+### The change
+
+`ranking.py` makes the reranker's authority explicit: `RERANK_MODE` is `off`,
+`window` or `full`, where `window` lets it reorder only the first
+`RERANK_WINDOW` fused candidates and everything behind keeps its fusion
+position. The default is `off`, because the evidence says the cross-encoder has
+to earn its way back rather than keep its place by default. When the mode is
+`off` the weights are not loaded at all, which removes ~90 MB and about half a
+second per query.
+
+Verified before wiring, against the SRC29 fusion order: `full` reproduces the
+audited selection exactly, `off` reproduces the fusion order exactly, and
+`window=8` still buries both malnutrition rows. That last result is why the
+default is `off` and not a narrow window — a window wide enough to be worth
+having is wide enough to recreate the failure.
+
+### How to settle it on all 32
+
+`compare_rerank.py` runs the same retrieval under each policy and reports
+agreement, chapter dilution and target-row ranks, with no generation:
+
+    python compare_rerank.py --modes off full
+
+It raises if fewer than two modes are given and loads the cross-encoder itself,
+so no config edit is needed first. With no gold set, agreement and dilution are
+proxies and the per-vignette selection table is what a reviewer reads; that is
+still a better basis than four vignettes. `diagnose_candidates.py` also takes
+`--rerank-mode off|window|full` for a per-query look.
+
 ## How to re-run
 
 Run `python diagnose_candidates.py` first. It dumps the top-20 candidate pool

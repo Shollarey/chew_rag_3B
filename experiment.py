@@ -209,6 +209,8 @@ def main():
         "candidate_k": config.CANDIDATE_K,
         "rrf_k": config.RRF_K,
         "rerank_model": config.RERANK_MODEL if config.RERANK_ENABLED else None,
+        "rerank_mode": config.RERANK_MODE,
+        "rerank_window": config.RERANK_WINDOW,
         "expand_open_conflicts": config.EXPAND_OPEN_CONFLICTS,
         "max_conflict_siblings": config.MAX_CONFLICT_SIBLINGS,
         "max_context_units": config.MAX_CONTEXT_UNITS,

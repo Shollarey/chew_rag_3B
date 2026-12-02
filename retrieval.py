@@ -37,6 +37,7 @@ from sentence_transformers import CrossEncoder, SentenceTransformer
 
 import config
 from dataloader import load_units
+from ranking import apply_rerank
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[./-][a-z0-9]+)*")
 
@@ -103,7 +104,7 @@ class RetrievedUnit:
 class HybridRetriever:
     """Loads once, serves many queries. Keeps every model resident."""
 
-    def __init__(self, use_reranker=None):
+    def __init__(self, use_reranker=None, force_reranker=False):
         self.use_reranker = (
             config.RERANK_ENABLED if use_reranker is None else use_reranker
         )
@@ -152,8 +153,14 @@ class HybridRetriever:
 
         self.embed_model = SentenceTransformer(config.EMBED_MODEL)
 
+        # With RERANK_MODE = "off" the cross-encoder has no authority over the
+        # ordering, so loading ~90 MB of weights that never run is pure cost.
+        # force_reranker exists for the A/B in compare_rerank.py, which has to
+        # measure "off" and "full" in the same process.
         self.reranker = None
-        if self.use_reranker:
+        if self.use_reranker and (
+            force_reranker or config.RERANK_MODE != "off"
+        ):
             self.reranker = CrossEncoder(
                 config.RERANK_MODEL,
                 max_length=512,
@@ -290,7 +297,9 @@ class HybridRetriever:
     # DIAGNOSTIC: THE FULL CANDIDATE POOL
     # --------------------------------------------------
 
-    def candidate_pool(self, query, candidate_k=None, use_reranker=None):
+    def candidate_pool(
+        self, query, candidate_k=None, use_reranker=None, rerank_mode=None
+    ):
         """Return the fused/reranked candidate pool BEFORE top_k selection.
 
         retrieve() returns what the generator saw, which cannot distinguish
@@ -330,24 +339,33 @@ class HybridRetriever:
         reranker_enabled = (
             self.use_reranker if use_reranker is None else use_reranker
         )
-        if reranker_enabled and self.reranker:
-            candidates = self.rerank(query, candidates)
-        else:
-            candidates = sorted(candidates, key=lambda unit: unit.order)
+        candidates = apply_rerank(
+            query,
+            candidates,
+            rerank_fn=(
+                (lambda units: self.rerank(query, units))
+                if reranker_enabled and self.reranker else None
+            ),
+            mode=rerank_mode,
+        )
 
         for position, unit in enumerate(candidates, start=1):
             unit.order = position
 
         return candidates
 
-    def describe_pool(self, query, candidate_k=None, keywords=()):
+    def describe_pool(
+        self, query, candidate_k=None, keywords=(), rerank_mode=None
+    ):
         """Pool as plain dicts, plus where the keyword-matching rows landed.
 
         keywords lets a reviewer ask "is the dehydration row even in here?"
         without reading 20 passages: any row whose text contains every
         keyword in a group is reported with its rank, or reported absent.
         """
-        pool = self.candidate_pool(query, candidate_k=candidate_k)
+        pool = self.candidate_pool(
+            query, candidate_k=candidate_k, rerank_mode=rerank_mode
+        )
         needle_groups = [[word.lower() for word in group] for group in keywords]
 
         rows = []
@@ -436,6 +454,7 @@ class HybridRetriever:
         use_reranker=None,
         mode="hybrid",
         expand_conflicts=None,
+        rerank_mode=None,
     ):
         """mode is 'hybrid', 'vector' or 'bm25'.
 
@@ -486,10 +505,18 @@ class HybridRetriever:
             self.use_reranker if use_reranker is None else use_reranker
         )
 
-        if reranker_enabled and self.reranker:
-            candidates = self.rerank(query, candidates)
-        else:
-            candidates = sorted(candidates, key=lambda unit: unit.order)
+        # The cross-encoder's authority is a policy, not a boolean: see
+        # config.RERANK_MODE and ranking.apply_rerank. When it is "off" the
+        # fused order stands and nothing below is even loaded.
+        candidates = apply_rerank(
+            query,
+            candidates,
+            rerank_fn=(
+                (lambda units: self.rerank(query, units))
+                if reranker_enabled and self.reranker else None
+            ),
+            mode=rerank_mode,
+        )
 
         selected = self._select(candidates, top_k)
 
@@ -509,12 +536,14 @@ class HybridRetriever:
 _RETRIEVER = None
 
 
-def get_retriever(use_reranker=None):
+def get_retriever(use_reranker=None, force_reranker=False):
     """Load once per process. Reloading a model per query is the single
     biggest latency cost on CPU."""
     global _RETRIEVER
     if _RETRIEVER is None:
-        _RETRIEVER = HybridRetriever(use_reranker=use_reranker)
+        _RETRIEVER = HybridRetriever(
+            use_reranker=use_reranker, force_reranker=force_reranker
+        )
     return _RETRIEVER
 
 

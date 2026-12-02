@@ -28,6 +28,7 @@ from datetime import datetime
 import pandas as pd
 
 import config
+from ranking import MODES
 from retrieval import get_retriever
 
 # One keyword group per missing row, from the audit. A row counts as "found"
@@ -88,6 +89,12 @@ def main():
     parser.add_argument("--keywords", nargs="+", default=None)
     parser.add_argument("--candidate-k", type=int, default=config.CANDIDATE_K)
     parser.add_argument("--no-rerank", action="store_true")
+    parser.add_argument(
+        "--rerank-mode",
+        choices=MODES,
+        default=None,
+        help="off | window | full. Defaults to config.RERANK_MODE.",
+    )
     args = parser.parse_args()
 
     vignettes = load_vignettes()
@@ -117,9 +124,11 @@ def main():
     print("=" * 68)
     print(f"Vignettes:   {', '.join(sorted(targets))}")
     print(f"Candidate k: {args.candidate_k}")
-    print(f"Reranker:    {'off' if args.no_rerank else 'on'}")
+    print(f"Rerank mode: {'off (flag)' if args.no_rerank else rerank_mode}")
     print(f"TOP_K:       {config.TOP_K}")
     print("=" * 68)
+
+    rerank_mode = args.rerank_mode or config.RERANK_MODE
 
     retriever = get_retriever(use_reranker=not args.no_rerank)
 
@@ -133,9 +142,12 @@ def main():
                 question,
                 candidate_k=args.candidate_k,
                 keywords=keyword_groups,
+                rerank_mode=rerank_mode,
             )
             selected = retriever.retrieve(
-                question, candidate_k=args.candidate_k
+                question,
+                candidate_k=args.candidate_k,
+                rerank_mode=rerank_mode,
             )
             selected_ids = [unit.unit_id for unit in selected]
 
@@ -145,7 +157,7 @@ def main():
                 "vignette": question,
                 "candidate_k": args.candidate_k,
                 "top_k": config.TOP_K,
-                "reranker": not args.no_rerank,
+                "rerank_mode": "off" if args.no_rerank else rerank_mode,
                 "selected_unit_ids": selected_ids,
                 "pool": described["pool"],
                 "keyword_matches": described["keyword_matches"],

@@ -99,6 +99,23 @@ RERANK_ENABLED = True
 RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 RERANK_BATCH_SIZE = 32
 
+# How much authority the cross-encoder has over the fused candidate list.
+#
+# "off": fusion order is final, the weights are never loaded.
+# "window": only the first RERANK_WINDOW fused candidates get reranked; the
+#   rest keep their fusion position, so the reranker cannot promote something
+#   from deep in the pool.
+# "full": the audited behaviour, rerank the entire pool.
+#
+# Default is "off" because the 4-vignette pool dump found the cross-encoder
+# demoting the correct chapter, not merely failing to promote it. SRC29 is the
+# clearest: fusion put the two malnutrition rows at ranks 1 and 2, the
+# reranker moved them to 7 and 11, and the run applied an ear-nose-throat row
+# marked "mild condition" to a child with kwashiorkor. SRC32 promoted the same
+# ENT row to rank 1 independently. See ANALYSIS_FINDINGS.md.
+RERANK_MODE = "off"
+RERANK_WINDOW = 8
+
 # --------------------------------------------------
 # GENERATION
 # --------------------------------------------------

@@ -147,3 +147,56 @@ LLM_REQUEST_TIMEOUT = 600.0
 
 # Warn if the assembled prompt is estimated to fill more than this fraction.
 CONTEXT_SAFETY_MARGIN = 0.85
+
+# --------------------------------------------------
+# CONTEXT BUDGET, SELECTION AND OUTPUT CONTRACT
+# --------------------------------------------------
+# Everything below was added after the arm-level audit of the 32-vignette
+# run. Each setting answers a measured failure, not a hypothetical one; the
+# diagnosis is in ANALYSIS_FINDINGS.md and the note beside each knob says
+# which vignette demonstrated the problem.
+
+# Conflict expansion is what pushed three vignettes over the context window.
+# CG-3 adds two siblings at TOP_K=4, which is six passages and ~250 tokens of
+# extra header per vignette, and those three records (SRC5, SRC7, SRC8) are
+# exactly the ones that came back with broken schemas. One sibling still shows
+# the generator that the source disagrees with itself; two is a quota of
+# noise competing with the decision row that actually classifies the patient.
+MAX_CONFLICT_SIBLINGS = 1
+
+# Chapter overviews are 15% of the corpus (34 of 222 units), carry no decision
+# row, cost a median 492 tokens in the rendered context and up to 960, and
+# ranked position 1 in eight of the 32 vignettes. MAX_CONTEXT_UNITS caps how many get in; this decides
+# where they sit when the window is short. True means a decision row always
+# outranks an overview, so the overview only survives if slots are left over.
+# Set False to reproduce the audited run.
+DEMOTE_CHAPTER_CONTEXT = True
+
+# Assembly drops the lowest-priority passage rather than assembling past the
+# window and letting Ollama silently delete the front of the prompt -- which
+# deletes the system prompt, i.e. the grounding rules. Dropped unit ids are
+# recorded on each record so a truncated prompt is never invisible again.
+BUDGET_AWARE_ASSEMBLY = True
+
+# Slack kept free at the end of the window. The assembly budget is the prompt
+# budget minus the system prompt minus the vignette minus this; the model's own
+# answer then comes out of what remains.
+ASSEMBLY_SAFETY_TOKENS = 128
+
+# The dominant RAG-specific failure in the audit was precondition skipping:
+# applying a row's action block without checking that the patient meets the
+# row's stated criteria (SRC3, SRC25, SRC30 all failed this way, and SRC30 vs
+# SRC31 proves the drug knowledge is fine and only the gating is missing).
+# REQUIRE_ELIGIBILITY asks the model to copy the row's criteria and mark which
+# the vignette does not support BEFORE it writes actions.
+REQUIRE_ELIGIBILITY = True
+
+# Evidence ids were wrong in ~32/32 records, in formats like "2.3::rowII::I"
+# and "2.6::row I::I::Chapter 2.6 DIARRHOEA". That is a formatting bug scoring
+# against the RAG arm, not a retrieval failure, so it is repaired on read
+# instead of being counted as evidence the model never found.
+NORMALISE_EVIDENCE_IDS = True
+
+# The eligibility block costs roughly 60-90 output tokens on top of the
+# existing six keys. 512 was already tight enough to truncate mid-object.
+LLM_MAX_OUTPUT_TOKENS = 768

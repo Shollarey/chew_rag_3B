@@ -40,30 +40,10 @@ CENTRE = Alignment(vertical="top", horizontal="center", wrap_text=True)
 # PARSING
 # ----------------------------------------------------------------------
 
-def parse_json_response(text):
-    """Pull a JSON object out of the model's reply, tolerating fences."""
-    if not text:
-        return None
-
-    cleaned = re.sub(r"```(?:json)?", "", text.strip()).strip()
-
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end < start:
-        return None
-
-    try:
-        data = json.loads(cleaned[start:end + 1])
-    except json.JSONDecodeError:
-        return None
-
-    return data if isinstance(data, dict) else None
-
-
 # Single implementation, shared with experiment.py. Imported after the local
 # definition above so that this binding wins -- responses.py is authoritative,
 # and the two must agree exactly on what counts as a parsed reply.
-from responses import parse_json_response  # noqa: F811
+from responses import check_evidence, parse_json_response  # noqa: F811
 
 
 def field(data, key, default=""):
@@ -104,6 +84,69 @@ def answer_cells(record, failure):
         field(data, "evidence").replace("\n", ", "),
         "Yes",
     ]
+
+
+# ----------------------------------------------------------------------
+# AUDIT COLUMNS
+# ----------------------------------------------------------------------
+
+def evidence_summary(record):
+    """How many citations resolved, and against what.
+
+    Records written before the check existed are scored here on the fly, so
+    the audited run can be re-exported without re-running generation.
+    """
+    if not record:
+        return ""
+
+    check = record.get("evidence_check")
+    if not check:
+        parsed = parse_json_response(record.get("response"))
+        units = [
+            passage.get("unit_id", "")
+            for passage in record.get("retrieved_passages") or []
+        ]
+        check = check_evidence(parsed, units)
+
+    total = check.get("total", 0)
+    if not total:
+        return "no citations"
+
+    resolved = check.get("resolved", 0)
+    label = f"{resolved}/{total} resolved"
+    if check.get("exact"):
+        label += f" ({check['exact']} exact)"
+    if check.get("unmatched"):
+        label += " | invented: " + ", ".join(check["unmatched"][:3])
+    return label
+
+
+def eligibility_summary(record):
+    """What the model said about the row's admission criteria.
+
+    An empty criteria_unmet list is the pass condition. A populated one means
+    the model applied a row whose preconditions it had itself recorded as not
+    met, which is the SRC3/SRC25/SRC30 failure in one cell.
+    """
+    if not record:
+        return ""
+
+    parsed = parse_json_response(record.get("response"))
+    if not isinstance(parsed, dict):
+        return ""
+
+    gate = parsed.get("eligibility")
+    if not isinstance(gate, dict):
+        return "not reported (pre-gate record)"
+
+    unmet = gate.get("criteria_unmet") or []
+    row = str(gate.get("row", "")).strip()
+    if isinstance(unmet, str):
+        unmet = [unmet]
+
+    if unmet:
+        return f"row {row}: NOT MET - " + "; ".join(str(item) for item in unmet[:3])
+    return f"row {row}: all criteria met"
 
 
 # ----------------------------------------------------------------------
@@ -177,6 +220,8 @@ COLUMNS = [
     ("Units retrieved (RAG)", 36, WRAP),
     ("B secs", 8, CENTRE),
     ("R secs", 8, CENTRE),
+    ("RAG evidence check", 22, WRAP),
+    ("RAG eligibility gate", 30, WRAP),
 ]
 
 
@@ -230,6 +275,9 @@ def build_results_sheet(sheet, best, failures, questions, vignette_ids):
         for record in (baseline, rag):
             seconds = (record or {}).get("execution_time_seconds")
             values.append(round(seconds, 1) if isinstance(seconds, (int, float)) else "")
+
+        values.append(evidence_summary(rag))
+        values.append(eligibility_summary(rag))
 
         for column, value in enumerate(values, start=1):
             cell = sheet.cell(row=row, column=column, value=value)

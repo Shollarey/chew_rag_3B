@@ -27,8 +27,9 @@ import pandas as pd
 from llama_index.llms.ollama import Ollama
 
 import config
+from context_assembly import assemble_context, estimate_tokens
 from prompts import SYSTEM_PROMPT, build_prompt
-from responses import parse_json_response
+from responses import check_evidence, parse_json_response
 from retrieval import get_retriever
 
 
@@ -65,13 +66,6 @@ def require_ollama():
 # Rough characters-per-token for English prose. Deliberately conservative:
 # over-estimating triggers a warning you can dismiss, under-estimating lets a
 # truncated run through unnoticed.
-CHARS_PER_TOKEN = 3.5
-
-
-def estimate_tokens(text):
-    return int(len(text) / CHARS_PER_TOKEN) + 1
-
-
 # --------------------------------------------------
 # INPUT
 # --------------------------------------------------
@@ -109,63 +103,6 @@ def load_vignettes():
 # --------------------------------------------------
 # CONTEXT ASSEMBLY
 # --------------------------------------------------
-
-def build_reference_context(retrieved_units):
-    """Render retrieved units as labelled evidence blocks."""
-    blocks = []
-
-    passage_number = 0
-
-    for unit in retrieved_units:
-        if unit.is_conflict_expansion:
-            header = "[CONFLICTING PASSAGE]"
-        else:
-            passage_number += 1
-            header = f"[Passage {passage_number}]"
-
-        meta = unit.metadata
-
-        location = " | ".join(
-            part
-            for part in (
-                f"Chapter {meta.get('chapter_id')}" if meta.get("chapter_id") else None,
-                f"row {meta.get('row_id')}" if meta.get("row_id") else None,
-                f"printed page {meta.get('page_start')}" if meta.get("page_start") else None,
-                meta.get("block_type"),
-            )
-            if part
-        )
-
-        lines = [header, f"Source: {location}"]
-
-        if meta.get("variant"):
-            lines.append(f"Variant: {meta['variant']}")
-
-        if meta.get("severity_raw"):
-            lines.append(f"Severity as printed: {meta['severity_raw']}")
-
-        if meta.get("referral_modality"):
-            lines.append(f"Referral modality: {meta['referral_modality']}")
-
-        if meta.get("dose_unresolved"):
-            lines.append(
-                "Note: the source prints no dose quantity for this row."
-            )
-
-        if meta.get("conflict_group"):
-            register = meta.get("unresolved_register_item")
-            label = "The transcription flags this row as disputed"
-            if register:
-                label += f" (regulator register {register}, unresolved)"
-            lines.append(f"Note: {label}.")
-
-        lines.append("Content:")
-        lines.append(unit.text)
-
-        blocks.append("\n".join(lines))
-
-    return "\n\n".join(blocks)
-
 
 def extract_retrieval_metadata(retrieved_units):
     """Structured provenance for the results file."""
@@ -273,6 +210,13 @@ def main():
         "rrf_k": config.RRF_K,
         "rerank_model": config.RERANK_MODEL if config.RERANK_ENABLED else None,
         "expand_open_conflicts": config.EXPAND_OPEN_CONFLICTS,
+        "max_conflict_siblings": config.MAX_CONFLICT_SIBLINGS,
+        "max_context_units": config.MAX_CONTEXT_UNITS,
+        "demote_chapter_context": config.DEMOTE_CHAPTER_CONTEXT,
+        "budget_aware_assembly": config.BUDGET_AWARE_ASSEMBLY,
+        "require_eligibility": config.REQUIRE_ELIGIBILITY,
+        "normalise_evidence_ids": config.NORMALISE_EVIDENCE_IDS,
+        "assembly_budget_tokens": None,
     }
 
     budget_tokens = int(config.LLM_CONTEXT_WINDOW * config.CONTEXT_SAFETY_MARGIN)
@@ -372,8 +316,33 @@ def main():
 
         try:
             retrieved = retriever.retrieve(vignette_text)
+
+            # What is left of the window once the system prompt and the
+            # vignette are in it. Counting only the context was the bug: the
+            # passage block fits and the assembled prompt still overflows.
+            available = None
+            if config.BUDGET_AWARE_ASSEMBLY:
+                available = (
+                    budget_tokens
+                    - estimate_tokens(SYSTEM_PROMPT)
+                    - estimate_tokens(build_prompt(vignette=vignette_text))
+                    - config.ASSEMBLY_SAFETY_TOKENS
+                )
+                retrieval_settings["assembly_budget_tokens"] = available
+
+            reference_context, dropped = assemble_context(
+                retrieved, budget_tokens=available
+            )
+            if dropped:
+                print(
+                    f"  Dropped {len(dropped)} passage(s) to stay inside the "
+                    f"window: {', '.join(dropped)}"
+                )
+
             passages = extract_retrieval_metadata(retrieved)
-            reference_context = build_reference_context(retrieved)
+            for passage in passages:
+                passage["dropped_for_budget"] = passage["unit_id"] in dropped
+
             evidence_tokens = estimate_tokens(reference_context)
 
             conflicts = sum(1 for unit in retrieved if unit.is_conflict_expansion)
@@ -433,6 +402,7 @@ def main():
             "prompt_token_estimate": token_estimate,
             "prompt_truncation_risk": truncation_risk,
             "evidence_token_estimate": evidence_tokens,
+            "passages_dropped_for_budget": dropped,
             "retrieved_passages": passages,
             "response": None,
             "execution_time_seconds": None,
@@ -448,6 +418,17 @@ def main():
             if record["parsed"] is None:
                 record["parse_error"] = "response is not valid JSON"
                 print("  WARNING: RAG response is not valid JSON.")
+            else:
+                record["evidence_check"] = check_evidence(
+                    record["parsed"],
+                    [passage["unit_id"] for passage in passages],
+                    normalise=config.NORMALISE_EVIDENCE_IDS,
+                    corpus_unit_ids=retriever.ids,
+                )
+                resolved = record["evidence_check"]["resolved"]
+                total = record["evidence_check"]["total"]
+                if total and resolved < total:
+                    print(f"  Evidence ids resolved: {resolved}/{total}.")
             record["success"] = True
             print(f"  RAG done in {elapsed:.1f}s.")
         except Exception as error:

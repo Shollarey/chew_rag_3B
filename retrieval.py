@@ -252,15 +252,24 @@ class HybridRetriever:
         if not config.EXPAND_OPEN_CONFLICTS:
             return units
 
+        limit = config.MAX_CONFLICT_SIBLINGS
+        if limit is not None and limit <= 0:
+            return units
+
         present = {unit.unit_id for unit in units}
         additions = []
 
         for unit in list(units):
+            if limit is not None and len(additions) >= limit:
+                break
+
             group = unit.metadata.get("conflict_group")
             if not group or not unit.metadata.get("unresolved_register_item"):
                 continue
 
             for member_id in self._conflict_members.get(group, []):
+                if limit is not None and len(additions) >= limit:
+                    break
                 if member_id in present:
                     continue
 
@@ -278,6 +287,97 @@ class HybridRetriever:
         return units + additions
 
     # --------------------------------------------------
+    # DIAGNOSTIC: THE FULL CANDIDATE POOL
+    # --------------------------------------------------
+
+    def candidate_pool(self, query, candidate_k=None, use_reranker=None):
+        """Return the fused/reranked candidate pool BEFORE top_k selection.
+
+        retrieve() returns what the generator saw, which cannot distinguish
+        "the right row was never a candidate" from "the right row was a
+        candidate and lost". Those have opposite fixes -- index/query
+        construction versus ranking -- so the audit needs the pool itself.
+        Nothing here changes selection; it is the same computation, stopped
+        one step earlier.
+        """
+        candidate_k = candidate_k or config.CANDIDATE_K
+
+        query = str(query).strip()
+        if not query:
+            raise ValueError("Empty query.")
+
+        vector_hits = self.vector_search(query, candidate_k)
+        bm25_hits = self.bm25_search(query, candidate_k)
+        fused = self.fuse(vector_hits, bm25_hits, candidate_k)
+        similarity = dict(vector_hits)
+
+        candidates = []
+        for order, (unit_id, score, v_rank, b_rank) in enumerate(fused):
+            text, meta = self.by_id[unit_id]
+            candidates.append(
+                RetrievedUnit(
+                    unit_id=unit_id,
+                    text=text,
+                    metadata=meta,
+                    vector_rank=v_rank,
+                    bm25_rank=b_rank,
+                    fusion_score=score,
+                    similarity=similarity.get(unit_id),
+                    order=order,
+                )
+            )
+
+        reranker_enabled = (
+            self.use_reranker if use_reranker is None else use_reranker
+        )
+        if reranker_enabled and self.reranker:
+            candidates = self.rerank(query, candidates)
+        else:
+            candidates = sorted(candidates, key=lambda unit: unit.order)
+
+        for position, unit in enumerate(candidates, start=1):
+            unit.order = position
+
+        return candidates
+
+    def describe_pool(self, query, candidate_k=None, keywords=()):
+        """Pool as plain dicts, plus where the keyword-matching rows landed.
+
+        keywords lets a reviewer ask "is the dehydration row even in here?"
+        without reading 20 passages: any row whose text contains every
+        keyword in a group is reported with its rank, or reported absent.
+        """
+        pool = self.candidate_pool(query, candidate_k=candidate_k)
+        needle_groups = [[word.lower() for word in group] for group in keywords]
+
+        rows = []
+        for unit in pool:
+            record = unit.as_record()
+            record["candidate_rank"] = unit.order
+            record.pop("text", None)
+            rows.append(record)
+
+        matches = []
+        for group in needle_groups:
+            hits = [
+                unit for unit in pool
+                if all(word in unit.text.lower() for word in group)
+            ]
+            matches.append({
+                "keywords": group,
+                "found": bool(hits),
+                "ranks": [unit.order for unit in hits],
+                "unit_ids": [unit.unit_id for unit in hits],
+                "in_top_k": [
+                    unit.unit_id for unit in hits
+                    if unit.order <= config.TOP_K
+                ],
+            })
+
+        return {"pool": rows, "keyword_matches": matches}
+
+
+    # --------------------------------------------------
     # PUBLIC ENTRY POINT
     # --------------------------------------------------
 
@@ -291,6 +391,20 @@ class HybridRetriever:
         enough decision rows to fill the window, so the window is always full.
         """
         limit = config.MAX_CONTEXT_UNITS
+
+        # A chapter overview carries no decision row and costs 700-900 tokens,
+        # yet it is the easiest thing in the corpus to score highly against any
+        # query from its own chapter. Demoting it to a second tier means the
+        # window fills with rows that can actually answer, and the overview is
+        # only admitted for orientation if a slot is genuinely spare. This is a
+        # reordering, not a filter, so MAX_CONTEXT_UNITS still governs how many
+        # are allowed in.
+        if config.DEMOTE_CHAPTER_CONTEXT:
+            candidates = sorted(
+                candidates,
+                key=lambda unit: (unit.block_type == "chapter_context",),
+            )
+
         selected = []
         held = []
 

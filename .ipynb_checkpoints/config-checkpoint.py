@@ -96,7 +96,8 @@ EXPAND_OPEN_CONFLICTS = True
 # Cross-encoder reranker. ~90 MB, roughly 22M params, CPU-friendly.
 # Set RERANK_ENABLED = False to measure its contribution in the ablation.
 RERANK_ENABLED = True
-RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+RERANK_MODEL = "BAAI/bge-reranker-base"
+RERANK_MODE = "full"
 RERANK_BATCH_SIZE = 32
 
 # --------------------------------------------------

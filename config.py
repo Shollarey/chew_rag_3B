@@ -96,25 +96,9 @@ EXPAND_OPEN_CONFLICTS = True
 # Cross-encoder reranker. ~90 MB, roughly 22M params, CPU-friendly.
 # Set RERANK_ENABLED = False to measure its contribution in the ablation.
 RERANK_ENABLED = True
-RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+RERANK_MODEL = "BAAI/bge-reranker-base"
+RERANK_MODE = "full"
 RERANK_BATCH_SIZE = 32
-
-# How much authority the cross-encoder has over the fused candidate list.
-#
-# "off": fusion order is final, the weights are never loaded.
-# "window": only the first RERANK_WINDOW fused candidates get reranked; the
-#   rest keep their fusion position, so the reranker cannot promote something
-#   from deep in the pool.
-# "full": the audited behaviour, rerank the entire pool.
-#
-# Default is "off" because the 4-vignette pool dump found the cross-encoder
-# demoting the correct chapter, not merely failing to promote it. SRC29 is the
-# clearest: fusion put the two malnutrition rows at ranks 1 and 2, the
-# reranker moved them to 7 and 11, and the run applied an ear-nose-throat row
-# marked "mild condition" to a child with kwashiorkor. SRC32 promoted the same
-# ENT row to rank 1 independently. See ANALYSIS_FINDINGS.md.
-RERANK_MODE = "off"
-RERANK_WINDOW = 8
 
 # --------------------------------------------------
 # GENERATION
@@ -165,95 +149,3 @@ LLM_REQUEST_TIMEOUT = 600.0
 
 # Warn if the assembled prompt is estimated to fill more than this fraction.
 CONTEXT_SAFETY_MARGIN = 0.85
-
-# --------------------------------------------------
-# CONTEXT BUDGET, SELECTION AND OUTPUT CONTRACT
-# --------------------------------------------------
-# Everything below was added after the arm-level audit of the 32-vignette
-# run. Each setting answers a measured failure, not a hypothetical one; the
-# diagnosis is in ANALYSIS_FINDINGS.md and the note beside each knob says
-# which vignette demonstrated the problem.
-
-# Conflict expansion is what pushed three vignettes over the context window.
-# CG-3 adds two siblings at TOP_K=4, which is six passages and ~250 tokens of
-# extra header per vignette, and those three records (SRC5, SRC7, SRC8) are
-# exactly the ones that came back with broken schemas. One sibling still shows
-# the generator that the source disagrees with itself; two is a quota of
-# noise competing with the decision row that actually classifies the patient.
-MAX_CONFLICT_SIBLINGS = 1
-
-# Chapter overviews are 15% of the corpus (34 of 222 units), carry no decision
-# row, cost a median 492 tokens in the rendered context and up to 960, and
-# ranked position 1 in eight of the 32 vignettes. MAX_CONTEXT_UNITS caps how many get in; this decides
-# where they sit when the window is short. True means a decision row always
-# outranks an overview, so the overview only survives if slots are left over.
-# Set False to reproduce the audited run.
-DEMOTE_CHAPTER_CONTEXT = True
-
-# Assembly drops the lowest-priority passage rather than assembling past the
-# window and letting Ollama silently delete the front of the prompt -- which
-# deletes the system prompt, i.e. the grounding rules. Dropped unit ids are
-# recorded on each record so a truncated prompt is never invisible again.
-BUDGET_AWARE_ASSEMBLY = True
-
-# Slack kept free at the end of the window. The assembly budget is the prompt
-# budget minus the system prompt minus the vignette minus this; the model's own
-# answer then comes out of what remains.
-ASSEMBLY_SAFETY_TOKENS = 128
-
-# The dominant RAG-specific failure in the audit was precondition skipping:
-# applying a row's action block without checking that the patient meets the
-# row's stated criteria (SRC3, SRC25, SRC30 all failed this way, and SRC30 vs
-# SRC31 proves the drug knowledge is fine and only the gating is missing).
-# REQUIRE_ELIGIBILITY asks the model to copy the row's criteria and mark which
-# the vignette does not support BEFORE it writes actions.
-REQUIRE_ELIGIBILITY = True
-
-# Evidence ids were wrong in ~32/32 records, in formats like "2.3::rowII::I"
-# and "2.6::row I::I::Chapter 2.6 DIARRHOEA". That is a formatting bug scoring
-# against the RAG arm, not a retrieval failure, so it is repaired on read
-# instead of being counted as evidence the model never found.
-NORMALISE_EVIDENCE_IDS = True
-
-# The eligibility block costs roughly 60-90 output tokens on top of the
-# existing six keys. 512 was already tight enough to truncate mid-object.
-LLM_MAX_OUTPUT_TOKENS = 768
-
-# --------------------------------------------------
-# STAGED RETRIEVAL AND CONTEXT ASSEMBLY
-# --------------------------------------------------
-# The four settings below separate retrieval into the stages the audit kept
-# collapsing into one: what is a candidate, what gets ranked, what is evidence,
-# and what extra context that evidence needs.
-
-# Token counting. "auto" uses tiktoken's cl100k_base when it is installed, and
-# falls back to characters/3.5 otherwise. cl100k is not qwen2.5's tokenizer, so
-# it is a closer proxy rather than an exact count; the name of the counter that
-# produced a number is written onto every record.
-TOKENIZER = "auto"
-
-# How a decision row gets its parent section. "attach" keeps chapter overviews
-# out of the candidate race entirely and attaches the parent of the rows that
-# won, capped below. "compete" is the audited behaviour, where an overview
-# outranks its own rows and eats a slot.
-PARENT_CONTEXT_MODE = "attach"
-
-# At most this many parent sections, and this many tokens each. A parent is
-# orientation -- section heading and classification -- not a second evidence
-# block, so it is truncated on a line boundary rather than left whole.
-PARENT_CONTEXT_MAX_CHAPTERS = 1
-PARENT_CONTEXT_MAX_TOKENS = 350
-
-# Controlled multi-query retrieval. The vignette's own wording is kept as the
-# first query and is the only text the model sees; the extra queries substitute
-# guideline vocabulary for phrases already present. See query_expansion.py.
-# This is the only lever that reaches SRC19's pneumonia row, which no ordering
-# of the single-query pool can surface (it sits at rank 17 of 20).
-MULTI_QUERY_ENABLED = True
-MULTI_QUERY_MAX_QUERIES = 3
-
-# Maximal marginal relevance over the selected evidence, so the window covers
-# different decision elements instead of three rewordings of one. Off by
-# default: it should be measured (experiment R4), not assumed.
-MMR_ENABLED = False
-MMR_LAMBDA = 0.7

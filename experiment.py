@@ -200,6 +200,7 @@ def main():
         "context_window": config.LLM_CONTEXT_WINDOW,
         "temperature": config.LLM_TEMPERATURE,
         "max_output_tokens": config.LLM_MAX_OUTPUT_TOKENS,
+        "json_mode": True,
     }
 
     retrieval_settings = {

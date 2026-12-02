@@ -56,7 +56,7 @@ QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 # --------------------------------------------------
 
 # Final number of evidence blocks handed to the LLM.
-TOP_K = 5
+TOP_K = 4
 
 # Ceiling on chapter-overview units inside those TOP_K slots.
 #
@@ -123,7 +123,8 @@ RERANK_WINDOW = 8
 # Select the model to run:
 # "qwen3_8b" or "qwen2_5_14b"
 
-ACTIVE_MODEL = "qwen2_5_14b"
+# ACTIVE_MODEL = "qwen2_5_14b"
+ACTIVE_MODEL = "qwen3_8b"
 # --------------------------------------------------
 # MODEL PRESETS
 # --------------------------------------------------

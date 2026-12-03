@@ -21,6 +21,9 @@ from pathlib import Path
 DATA_DIR = Path("data")
 STORAGE_DIR = Path("storage")
 RESULTS_DIRECTORY = Path("results")
+# RUN_NAME = "v2-m3"
+RUN_NAME = "base_export"
+# RUN_NAME = "gte_modernbert"
 
 # Source of truth for the corpus: the typed Section Two graph.
 KNOWLEDGE_BASE_FILE = DATA_DIR / "section2_standing_order.json"
@@ -36,7 +39,9 @@ VIGNETTES_FILE = DATA_DIR / "vignettes.xlsx"
 GOLD_FILE = DATA_DIR / "retrieval_gold.jsonl"
 
 # Default result file, replaced by the model preset below.
-RESULT_FILE = RESULTS_DIRECTORY / "exp_v2_results.jsonl"
+
+
+RESULT_FILE = RESULTS_DIRECTORY / f"{RUN_NAME}.jsonl"
 
 # --------------------------------------------------
 # EMBEDDING
@@ -106,7 +111,9 @@ EXPAND_OPEN_CONFLICTS = True
 # able to promote something from depth eight.
 RERANK_ENABLED = True
 RERANK_MODEL = "BAAI/bge-reranker-base"
-# RERANK_MODEL =  "NYSgpt/biomed-reranker"
+# RERANK_MODEL =  "BAAI/bge-reranker-v2-m3"
+# RERANK_MODEL = "Alibaba-NLP/gte-reranker-modernbert-base"
+
 RERANK_MODE = "window" if RERANK_ENABLED else "off"   # "off" | "window" | "full"
 RERANK_BATCH_SIZE = 32
 
@@ -117,8 +124,8 @@ RERANK_BATCH_SIZE = 32
 # Select the model to run:
 # "qwen3_8b" or "qwen2_5_14b"
 
-# ACTIVE_MODEL = "qwen2_5_14b"
-ACTIVE_MODEL = "qwen3_8b"
+ACTIVE_MODEL = "qwen2_5_14b"
+# ACTIVE_MODEL = "qwen3_8b"
 
 # --------------------------------------------------
 # MODEL PRESETS
@@ -153,7 +160,7 @@ if ACTIVE_MODEL == "qwen3_8b":
     # Preserve existing Qwen3 results.
     RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "qwen3_8b"
     RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
-    RESULT_FILE = RESULTS_DIRECTORY_MODEL / "exp_v2_results.jsonl"
+    RESULT_FILE = RESULTS_DIRECTORY_MODEL / f"{RUN_NAME}.jsonl"
 
 
 elif ACTIVE_MODEL == "qwen2_5_14b":

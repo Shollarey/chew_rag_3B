@@ -4,6 +4,12 @@ In the old code, TOP_K was defined as 8 in config.py and hardcoded as 4 in
 retrieval.py, and EMBED_MODEL was duplicated in indexing.py and retrieval.py.
 config.py was never imported, so it was dead config. Everything now lives
 here and nowhere else, which is what makes the run reproducible.
+
+Rule for this file: every knob is defined exactly once. If a value needs a
+different value per model, it belongs inside the preset, not after it. A value
+assigned after the preset block silently wins over the preset and makes the
+preset a lie -- that is how RERANK_MODE came to be set twice, and why
+LLM_MAX_OUTPUT_TOKENS was 768 while both presets said 1400.
 """
 
 from pathlib import Path
@@ -29,13 +35,7 @@ INDEX_FILE = STORAGE_DIR / "vectors.npz"
 VIGNETTES_FILE = DATA_DIR / "vignettes.xlsx"
 GOLD_FILE = DATA_DIR / "retrieval_gold.jsonl"
 
-# Bumped to v2 for the 3b-instruct run.
-#
-# experiment.py skips a (vignette, arm) pair whose record is already in this
-# file, so reusing v1 here would have matched all 8 existing records, skipped
-# every one of them, and produced an empty experiment that looked like a
-# successful run. A new model needs a new file; the 1.5b results stay on disk
-# as the comparison point.
+# Default result file, replaced by the model preset below.
 RESULT_FILE = RESULTS_DIRECTORY / "exp_v2_results.jsonl"
 
 # --------------------------------------------------
@@ -56,16 +56,14 @@ QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 # --------------------------------------------------
 
 # Final number of evidence blocks handed to the LLM.
-TOP_K = 4
-
-# Ceiling on chapter-overview units inside those TOP_K slots.
 #
-# A chapter overview names every condition and symptom in its chapter in a
-# couple of hundred words, so it sits close to almost any query and outranks
-# the specific decision row that actually answers it. Measured on the first
-# vignette: overviews are 15% of the corpus but took 4 of the top 5 slots,
-# leaving the model one decision row and three prefaces. One overview is useful
-# orientation; more than one is the retriever answering a different question.
+# Was 4. The chapter overview is appended on top of this rather than counted
+# inside it, so 6 here means six decision rows plus one overview.
+TOP_K = 6
+
+# Ceiling on chapter-overview units inside those TOP_K slots. Largely inert
+# while PARENT_CONTEXT_MODE is "attach", because in that mode overviews are
+# stripped out of the candidate race entirely and re-attached to the winners.
 MAX_CONTEXT_UNITS = 1
 
 # How many candidates each retriever contributes before fusion/reranking.
@@ -94,10 +92,22 @@ RRF_K = 60
 EXPAND_OPEN_CONFLICTS = True
 
 # Cross-encoder reranker. ~90 MB, roughly 22M params, CPU-friendly.
-# Set RERANK_ENABLED = False to measure its contribution in the ablation.
+#
+# RERANK_ENABLED is the only switch. RERANK_MODE is derived from it, because
+# it was previously written here as "full" and then again further down as
+# "off", and the later one silently won -- so the reranker was loaded on every
+# run and never consulted.
+#
+# "window" is deliberate, not a compromise by accident. See ranking.py: on the
+# 4-vignette candidate-pool dump, mode "full" let the cross-encoder push both
+# correct malnutrition rows past rank 10 and put an ear-nose-throat row on a
+# child with kwashiorkor. "window" reranks only the head of the fused list, so
+# it can fix order among the rows that are already plausible without being
+# able to promote something from depth eight.
 RERANK_ENABLED = True
 RERANK_MODEL = "BAAI/bge-reranker-base"
-RERANK_MODE = "full"
+# RERANK_MODEL =  "NYSgpt/biomed-reranker"
+RERANK_MODE = "window" if RERANK_ENABLED else "off"   # "off" | "window" | "full"
 RERANK_BATCH_SIZE = 32
 
 # --------------------------------------------------
@@ -109,16 +119,35 @@ RERANK_BATCH_SIZE = 32
 
 # ACTIVE_MODEL = "qwen2_5_14b"
 ACTIVE_MODEL = "qwen3_8b"
+
 # --------------------------------------------------
 # MODEL PRESETS
 # --------------------------------------------------
+# Every per-model value lives in its branch. Nothing below this block may
+# reassign any of these names.
 
 if ACTIVE_MODEL == "qwen3_8b":
 
     LLM_MODEL = "qwen3:8b"
     LLM_TEMPERATURE = 0.0
-    LLM_CONTEXT_WINDOW = 4096
-    LLM_MAX_OUTPUT_TOKENS = 1400
+
+    # 8192, not 4096. Qwen3-8B has a 32k native window, so 8192 needs no rope
+    # scaling and costs no quality. At 4096 the reply reservation was 19% of
+    # the window and the system prompt plus vignette took another 15%, which
+    # left ~2450 tokens for evidence and pushed assembly to drop passages.
+    LLM_CONTEXT_WINDOW = 8192
+
+    # 1600, not 768. The flat contract makes the model quote admission
+    # criteria verbatim in eligibility.criteria_met/unmet and list full
+    # printed instructions as actions, so a six-row answer on the diarrhoea
+    # and malnutrition vignettes genuinely runs past 768 and was being cut
+    # mid-object. The 8192 window has room: 1600 leaves ~5500 tokens for
+    # evidence, where ~2000 is used.
+    LLM_MAX_OUTPUT_TOKENS = 1600
+
+    # Qwen3's thinking block must be off. With it on, the model spent all
+    # 768 output tokens thinking and returned an empty string with
+    # done_reason "length".
     LLM_THINKING = False
 
     # Preserve existing Qwen3 results.
@@ -131,8 +160,8 @@ elif ACTIVE_MODEL == "qwen2_5_14b":
 
     LLM_MODEL = "qwen2.5:14b"
     LLM_TEMPERATURE = 0.0
-    LLM_CONTEXT_WINDOW = 4096
-    LLM_MAX_OUTPUT_TOKENS = 1400
+    LLM_CONTEXT_WINDOW = 8192
+    LLM_MAX_OUTPUT_TOKENS = 1600
     LLM_THINKING = None
 
     # Separate Qwen2.5 results.
@@ -148,11 +177,14 @@ else:
 LLM_REQUEST_TIMEOUT = 600.0
 
 # Warn if the assembled prompt is estimated to fill more than this fraction.
+# Printed diagnostic only; the real budget is computed explicitly from the
+# window minus the reserved reply in experiment.py.
 CONTEXT_SAFETY_MARGIN = 0.85
 
 # --------------------------------------------------
 # STAGED RETRIEVAL AND CONTEXT ASSEMBLY
 # --------------------------------------------------
+
 TOKENIZER = "auto"
 
 MAX_CONFLICT_SIBLINGS = 1
@@ -160,10 +192,19 @@ DEMOTE_CHAPTER_CONTEXT = True
 BUDGET_AWARE_ASSEMBLY = True
 ASSEMBLY_SAFETY_TOKENS = 128
 
-RERANK_MODE = "off"        # "off" | "window" | "full"
+# How deep the reranker's authority runs in "window" mode: only the first
+# RERANK_WINDOW fused candidates are reordered, everything behind keeps its
+# fusion position.
 RERANK_WINDOW = 8
 
-PARENT_CONTEXT_MODE = "attach"
+# "attach" means: strip chapter overviews out of the candidate race, then
+# append one to whatever rows won. Any other value leaves overviews competing
+# for slots, which the code's own comment calls the easiest thing in the
+# corpus to score highly -- and a competing overview arrives with
+# is_parent_context False, so it renders as an ordinary passage and loses the
+# "do not copy anything from it into red_flags" warning. The overview is
+# appended on top of top_k, so it costs no slot.
+PARENT_CONTEXT_MODE = "attach"       # "attach" | "compete" | "off"
 PARENT_CONTEXT_MAX_CHAPTERS = 1
 PARENT_CONTEXT_MAX_TOKENS = 350
 
@@ -175,5 +216,3 @@ MMR_LAMBDA = 0.7
 
 REQUIRE_ELIGIBILITY = True
 NORMALISE_EVIDENCE_IDS = True
-
-LLM_MAX_OUTPUT_TOKENS = 768

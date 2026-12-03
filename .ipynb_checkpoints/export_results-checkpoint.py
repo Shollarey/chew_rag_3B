@@ -3,7 +3,7 @@
 Usage:
     python export_results.py
 
-Writes results/results.xlsx next to the results file, with two sheets:
+Writes an .xlsx next to the results file, with two sheets:
     Results   one row per vignette: the question, then the baseline
               answer and the RAG answer side by side
     Summary   run ids, counts, settings actually used
@@ -12,12 +12,11 @@ Keeps only the most recent *successful* record for each
 (vignette_id, arm) pair, so re-runs and failed attempts in the
 log do not produce duplicate or empty rows.
 
-Fixed from the previous version: load_records() opened with a two-line
-fragment lifted from inside its own loop, so `record` and `key` were read
-before assignment and every call died with UnboundLocalError. The duplicate
-import block is gone, the loop now requires json_valid as well as success
-before treating a row as usable, and a success clears any earlier failure for
-the same pair.
+Reads the flat contract in prompts.RESPONSE_SCHEMA: condition, severity,
+red_flags, disposition, eligibility, actions, evidence. A record whose
+eligibility is null is the no-reference-context arm answering on its own, and
+is labelled that way. classifications[] is still read as a fallback so records
+written under the older nested schema remain exportable.
 """
 
 import json
@@ -58,8 +57,6 @@ def field(data, key, default=""):
         lines = []
         for i, item in enumerate(value, 1):
             if isinstance(item, dict):
-                # actions/classifications are dicts; printing them raw is why
-                # the Actions column read "{'text': ..., 'unit_id': 1}".
                 text = item.get("text") or item.get("condition") or \
                     json.dumps(item, ensure_ascii=False)
                 unit = item.get("unit_id")
@@ -71,11 +68,7 @@ def field(data, key, default=""):
 
 
 def answer_cells(record, failure):
-    """The seven answer columns for one arm.
-
-    Reads both shapes: the nested classifications[] the prompt asks for, and
-    the flat condition/severity/disposition keys some prompt variants produce.
-    """
+    """The seven answer columns for one arm."""
     if record is None:
         return [f"[FAILED] {failure or 'no record'}", "", "", "", "", "", "No"]
 
@@ -88,18 +81,19 @@ def answer_cells(record, failure):
         why = "truncated" if looks_truncated(raw) else "unparsed"
         return [f"[{why}] {raw[:300]}", "", "", "", raw, "", "No"]
 
-    rows = data.get("classifications")
-    rows = rows if isinstance(rows, list) else []
-    rows = [r for r in rows if isinstance(r, dict)]
+    # Flat contract first. classifications[] is only a fallback for records
+    # written before the prompt was flattened.
+    legacy = [r for r in (data.get("classifications") or [])
+              if isinstance(r, dict)]
 
     def joined(key):
-        values = [str(r.get(key)).strip() for r in rows if r.get(key)]
+        values = [str(r.get(key)).strip() for r in legacy if r.get(key)]
         return "; ".join(values)
 
     condition = data.get("condition") or joined("condition")
     severity = data.get("severity") or joined("severity")
-    disposition = (data.get("overall_disposition")
-                   or data.get("disposition")
+    disposition = (data.get("disposition")
+                   or data.get("overall_disposition")
                    or joined("disposition"))
 
     return [
@@ -121,7 +115,7 @@ def evidence_summary(record):
     """How many citations resolved, and against what.
 
     Records written before the check existed are scored here on the fly, so
-    the audited run can be re-exported without re-running generation.
+    an earlier run can be re-exported without regenerating anything.
     """
     if not record:
         return ""
@@ -157,11 +151,10 @@ def evidence_summary(record):
 def eligibility_summary(record):
     """What the model did with the applied row's admission criteria.
 
-    Two shapes are supported. A prompt that reports an explicit "eligibility"
-    block is read directly. The current RESPONSE_SCHEMA has no such block, so
-    the same fact is inferred from classifications[]: a row with unanswered
-    criteria was applied while still unverified, which is the SRC3/SRC25/SRC30
-    failure in one cell.
+    An empty criteria_unmet list is the pass condition. A populated one means
+    the model applied a row whose preconditions it had itself recorded as not
+    met, which is the SRC3/SRC25/SRC30 failure in one cell. A null eligibility
+    is the no-context arm, which has no row to cite by design.
     """
     if not record:
         return ""
@@ -171,6 +164,7 @@ def eligibility_summary(record):
         return ""
 
     gate = parsed.get("eligibility")
+
     if isinstance(gate, dict):
         unmet = gate.get("criteria_unmet") or []
         if isinstance(unmet, str):
@@ -178,15 +172,26 @@ def eligibility_summary(record):
         row = str(gate.get("row", "")).strip()
         if unmet:
             return f"row {row}: NOT MET - " + "; ".join(str(i) for i in unmet[:3])
-        return f"row {row}: all criteria met"
+        met = gate.get("criteria_met") or []
+        if isinstance(met, str):
+            met = [met]
+        return f"row {row}: all criteria met ({len(met)})"
 
+    if "eligibility" in parsed and gate is None:
+        return "none (no reference context)"
+
+    # Older nested schema: infer from the per-row criteria the model recorded.
     rows = [r for r in (parsed.get("classifications") or []) if isinstance(r, dict)]
     if not rows:
         return "no row applied"
 
     parts = []
     for row in rows:
-        name = str(row.get("row") or row.get("condition") or "?").strip()
+        name = str(row.get("row") or "").strip()
+        if not name:
+            parts.append("own judgement (no row)")
+            continue
+
         unknown = row.get("unknown") or []
         absent = row.get("absent") or []
         met = row.get("met") or []
@@ -291,7 +296,7 @@ COLUMNS = [
     ("B secs", 8, CENTRE),
     ("R secs", 8, CENTRE),
     ("RAG evidence check", 22, WRAP),
-    ("RAG row criteria", 30, WRAP),
+    ("RAG eligibility gate", 30, WRAP),
 ]
 
 
@@ -408,12 +413,13 @@ def build_summary_sheet(sheet, best, failures, run_ids):
         None,
     )
     if retrieval:
+        mode = retrieval.get("rerank_mode", "n/a")
         rows.append(("Retriever", retrieval.get("retriever", "")))
         rows.append(("top_k", retrieval.get("top_k", "")))
         rows.append((
             "Reranker",
-            f"{retrieval.get('rerank_model') or 'not loaded'} "
-            f"(mode {retrieval.get('rerank_mode', 'n/a')})",
+            f"{retrieval.get('rerank_model') or 'none'} (mode {mode})"
+            if mode != "off" else "off",
         ))
         rows.append(("Parent context", retrieval.get("parent_context_mode", "")))
         rows.append(("Multi-query", retrieval.get("multi_query_enabled", "")))

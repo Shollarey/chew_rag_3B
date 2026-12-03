@@ -1,3 +1,24 @@
+"""Prompt and response contract for the CHEW experiment.
+
+Two things live here and they must stay in step:
+
+1. SYSTEM_PROMPT tells the model what to do, in plain steps.
+2. RESPONSE_SCHEMA is the machine-readable version of the same contract and is
+   passed to Ollama as `format`, so decoding is constrained to that shape.
+
+The schema mirrors the prompt exactly: seven top-level keys, no nesting except
+the eligibility block, and the two enums limited to the tokens the prompt names.
+A key that is required in the schema but undefined in the prompt is not neutral
+-- the decoder forces the model to emit it, so the model invents a meaning and
+you end up scoring filler. That is why every key below appears in the prompt's
+key list.
+
+eligibility is typed ["object", "null"] because the prompt says so: with no
+reference context there is no row to cite and it must be null. The union form
+is used rather than anyOf because the same construct already decoded correctly
+in this environment.
+"""
+
 SYSTEM_PROMPT = """
 You are a clinical decision-support assistant supporting
 a Community Health Extension Worker (CHEW) at a rural
@@ -83,6 +104,61 @@ Rules for the output:
 - No prose before or after the object. No Markdown code fences.
 - Output valid JSON.
 """
+
+# Sent to Ollama as `format`. Seven top-level keys, exactly the ones the prompt
+# lists. Enums are limited to the tokens the prompt names, so the decoder
+# cannot invent "undetermined" or "treat_and_refer".
+RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "condition": {"type": "string"},
+        "severity": {
+            "type": "string",
+            "enum": ["mild", "moderate", "severe"],
+        },
+        "red_flags": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "disposition": {
+            "type": "string",
+            "enum": ["refer_immediately", "treat_and_review", "routine"],
+        },
+        "eligibility": {
+            "type": ["object", "null"],
+            "properties": {
+                "row": {"type": "string"},
+                "criteria_met": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+                "criteria_unmet": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+            },
+            "required": ["row", "criteria_met", "criteria_unmet"],
+        },
+        "actions": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "evidence": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+    "required": [
+        "condition",
+        "severity",
+        "red_flags",
+        "disposition",
+        "eligibility",
+        "actions",
+        "evidence",
+    ],
+}
+
 
 def build_prompt(vignette: str, context: str = "") -> str:
     prompt = f"""CLINICAL VIGNETTE:

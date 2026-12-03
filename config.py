@@ -57,16 +57,13 @@ QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 
 # Final number of evidence blocks handed to the LLM.
 #
-# Was 4, of which one slot was spent on a chapter overview, so the model only
-# ever saw three decision rows. The overview is off now (see
-# PARENT_CONTEXT_MODE), and the window below has room for six real rows.
-# Eight is affordable at 8192; six keeps precision from becoming the problem
-# instead of recall.
+# Was 4. The chapter overview is appended on top of this rather than counted
+# inside it, so 6 here means six decision rows plus one overview.
 TOP_K = 6
 
-# Ceiling on chapter-overview units inside those TOP_K slots. Inert while
-# PARENT_CONTEXT_MODE is "off"; kept so the knob still exists if you switch
-# that mode back on.
+# Ceiling on chapter-overview units inside those TOP_K slots. Largely inert
+# while PARENT_CONTEXT_MODE is "attach", because in that mode overviews are
+# stripped out of the candidate race entirely and re-attached to the winners.
 MAX_CONTEXT_UNITS = 1
 
 # How many candidates each retriever contributes before fusion/reranking.
@@ -109,6 +106,7 @@ EXPAND_OPEN_CONFLICTS = True
 # able to promote something from depth eight.
 RERANK_ENABLED = True
 RERANK_MODEL = "BAAI/bge-reranker-base"
+# RERANK_MODEL =  "NYSgpt/biomed-reranker"
 RERANK_MODE = "window" if RERANK_ENABLED else "off"   # "off" | "window" | "full"
 RERANK_BATCH_SIZE = 32
 
@@ -134,14 +132,22 @@ if ACTIVE_MODEL == "qwen3_8b":
     LLM_TEMPERATURE = 0.0
 
     # 8192, not 4096. Qwen3-8B has a 32k native window, so 8192 needs no rope
-    # scaling and costs no quality. At 4096 the 768-token reply reservation was
-    # 19% of the window and the system prompt plus vignette took another 15%,
-    # which left ~2450 tokens for evidence and pushed assembly to drop
-    # passages. At 8192 the same reply reservation is 9%, and evidence gets
-    # roughly 6200 tokens. Raising the window is cheaper than shortening the
-    # prompt: cutting the prompt in half buys ~230 tokens, this buys ~3800.
+    # scaling and costs no quality. At 4096 the reply reservation was 19% of
+    # the window and the system prompt plus vignette took another 15%, which
+    # left ~2450 tokens for evidence and pushed assembly to drop passages.
     LLM_CONTEXT_WINDOW = 8192
-    LLM_MAX_OUTPUT_TOKENS = 768
+
+    # 1600, not 768. The flat contract makes the model quote admission
+    # criteria verbatim in eligibility.criteria_met/unmet and list full
+    # printed instructions as actions, so a six-row answer on the diarrhoea
+    # and malnutrition vignettes genuinely runs past 768 and was being cut
+    # mid-object. The 8192 window has room: 1600 leaves ~5500 tokens for
+    # evidence, where ~2000 is used.
+    LLM_MAX_OUTPUT_TOKENS = 1600
+
+    # Qwen3's thinking block must be off. With it on, the model spent all
+    # 768 output tokens thinking and returned an empty string with
+    # done_reason "length".
     LLM_THINKING = False
 
     # Preserve existing Qwen3 results.
@@ -155,7 +161,7 @@ elif ACTIVE_MODEL == "qwen2_5_14b":
     LLM_MODEL = "qwen2.5:14b"
     LLM_TEMPERATURE = 0.0
     LLM_CONTEXT_WINDOW = 8192
-    LLM_MAX_OUTPUT_TOKENS = 768
+    LLM_MAX_OUTPUT_TOKENS = 1600
     LLM_THINKING = None
 
     # Separate Qwen2.5 results.
@@ -196,9 +202,8 @@ RERANK_WINDOW = 8
 # for slots, which the code's own comment calls the easiest thing in the
 # corpus to score highly -- and a competing overview arrives with
 # is_parent_context False, so it renders as an ordinary passage and loses the
-# "do not copy anything from it into red_flags" warning. So: attach, and let
-# TOP_K 6 give the window more decision rows. The overview is appended on top
-# of top_k, so it costs no slot.
+# "do not copy anything from it into red_flags" warning. The overview is
+# appended on top of top_k, so it costs no slot.
 PARENT_CONTEXT_MODE = "attach"       # "attach" | "compete" | "off"
 PARENT_CONTEXT_MAX_CHAPTERS = 1
 PARENT_CONTEXT_MAX_TOKENS = 350

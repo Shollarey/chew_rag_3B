@@ -3,7 +3,7 @@
 Usage:
     python export_results.py
 
-Writes results/results.xlsx with two sheets:
+Writes results/results.xlsx next to the results file, with two sheets:
     Results   one row per vignette: the question, then the baseline
               answer and the RAG answer side by side
     Summary   run ids, counts, settings actually used
@@ -11,10 +11,16 @@ Writes results/results.xlsx with two sheets:
 Keeps only the most recent *successful* record for each
 (vignette_id, arm) pair, so re-runs and failed attempts in the
 log do not produce duplicate or empty rows.
+
+Fixed from the previous version: load_records() opened with a two-line
+fragment lifted from inside its own loop, so `record` and `key` were read
+before assignment and every call died with UnboundLocalError. The duplicate
+import block is gone, the loop now requires json_valid as well as success
+before treating a row as usable, and a success clears any earlier failure for
+the same pair.
 """
 
 import json
-import re
 from datetime import datetime
 
 import config
@@ -22,6 +28,7 @@ import config
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+
 from responses import check_evidence, looks_truncated, parse_json_response
 
 
@@ -40,11 +47,6 @@ CENTRE = Alignment(vertical="top", horizontal="center", wrap_text=True)
 # ----------------------------------------------------------------------
 # PARSING
 # ----------------------------------------------------------------------
-
-# Single implementation, shared with experiment.py. Imported after the local
-# definition above so that this binding wins -- responses.py is authoritative,
-# and the two must agree exactly on what counts as a parsed reply.
-from responses import check_evidence, parse_json_response  # noqa: F811
 
 def field(data, key, default=""):
     if not data:
@@ -78,10 +80,13 @@ def answer_cells(record, failure):
         return [f"[FAILED] {failure or 'no record'}", "", "", "", "", "", "No"]
 
     raw = (record.get("response") or "").strip()
+    if not raw:
+        return ["[empty response]", "", "", "", "", "", "No"]
+
     data = parse_json_response(raw)
     if data is None:
         why = "truncated" if looks_truncated(raw) else "unparsed"
-        return [f"[{why}] {raw[:300]}", "", "", "", raw or "(empty response)", "", "No"]
+        return [f"[{why}] {raw[:300]}", "", "", "", raw, "", "No"]
 
     rows = data.get("classifications")
     rows = rows if isinstance(rows, list) else []
@@ -106,6 +111,8 @@ def answer_cells(record, failure):
         field(data, "evidence").replace("\n", ", "),
         "Yes",
     ]
+
+
 # ----------------------------------------------------------------------
 # AUDIT COLUMNS
 # ----------------------------------------------------------------------
@@ -119,16 +126,22 @@ def evidence_summary(record):
     if not record:
         return ""
 
+    parsed = parse_json_response(record.get("response"))
+    if not isinstance(parsed, dict):
+        return "unparsed"
+
     check = record.get("evidence_check")
     if not check:
-        parsed = parse_json_response(record.get("response"))
         units = [
             passage.get("unit_id", "")
             for passage in record.get("retrieved_passages") or []
         ]
-        check = check_evidence(parsed, units)
+        try:
+            check = check_evidence(parsed, units)
+        except Exception as error:
+            return f"check failed: {error}"
 
-    total = check.get("total", 0)
+    total = (check or {}).get("total", 0)
     if not total:
         return "no citations"
 
@@ -137,16 +150,18 @@ def evidence_summary(record):
     if check.get("exact"):
         label += f" ({check['exact']} exact)"
     if check.get("unmatched"):
-        label += " | invented: " + ", ".join(check["unmatched"][:3])
+        label += " | invented: " + ", ".join(str(u) for u in check["unmatched"][:3])
     return label
 
 
 def eligibility_summary(record):
-    """What the model said about the row's admission criteria.
+    """What the model did with the applied row's admission criteria.
 
-    An empty criteria_unmet list is the pass condition. A populated one means
-    the model applied a row whose preconditions it had itself recorded as not
-    met, which is the SRC3/SRC25/SRC30 failure in one cell.
+    Two shapes are supported. A prompt that reports an explicit "eligibility"
+    block is read directly. The current RESPONSE_SCHEMA has no such block, so
+    the same fact is inferred from classifications[]: a row with unanswered
+    criteria was applied while still unverified, which is the SRC3/SRC25/SRC30
+    failure in one cell.
     """
     if not record:
         return ""
@@ -156,17 +171,40 @@ def eligibility_summary(record):
         return ""
 
     gate = parsed.get("eligibility")
-    if not isinstance(gate, dict):
-        return "not reported (pre-gate record)"
+    if isinstance(gate, dict):
+        unmet = gate.get("criteria_unmet") or []
+        if isinstance(unmet, str):
+            unmet = [unmet]
+        row = str(gate.get("row", "")).strip()
+        if unmet:
+            return f"row {row}: NOT MET - " + "; ".join(str(i) for i in unmet[:3])
+        return f"row {row}: all criteria met"
 
-    unmet = gate.get("criteria_unmet") or []
-    row = str(gate.get("row", "")).strip()
-    if isinstance(unmet, str):
-        unmet = [unmet]
+    rows = [r for r in (parsed.get("classifications") or []) if isinstance(r, dict)]
+    if not rows:
+        return "no row applied"
 
-    if unmet:
-        return f"row {row}: NOT MET - " + "; ".join(str(item) for item in unmet[:3])
-    return f"row {row}: all criteria met"
+    parts = []
+    for row in rows:
+        name = str(row.get("row") or row.get("condition") or "?").strip()
+        unknown = row.get("unknown") or []
+        absent = row.get("absent") or []
+        met = row.get("met") or []
+        if isinstance(unknown, str):
+            unknown = [unknown]
+        if isinstance(absent, str):
+            absent = [absent]
+        if isinstance(met, str):
+            met = [met]
+
+        if unknown:
+            parts.append(f"{name}: {len(unknown)} unverified")
+        elif absent:
+            parts.append(f"{name}: {len(absent)} denied")
+        else:
+            parts.append(f"{name}: all met ({len(met)})")
+
+    return "; ".join(parts[:3])
 
 
 # ----------------------------------------------------------------------
@@ -175,11 +213,10 @@ def eligibility_summary(record):
 
 def load_records():
     """Most recent successful record per (vignette_id, arm)."""
-    if record.get("success") is True and record.get("json_valid") is True:
-    best[key] = record
-    
     if not config.RESULT_FILE.exists():
-        raise SystemExit(f"No results file at {config.RESULT_FILE}. Run experiment.py first.")
+        raise SystemExit(
+            f"No results file at {config.RESULT_FILE}. Run experiment.py first."
+        )
 
     best, failures, run_ids, questions = {}, {}, [], {}
 
@@ -202,10 +239,20 @@ def load_records():
                 questions[vignette_id] = record["vignette"]
 
             key = (vignette_id, record.get("arm"))
-            if record.get("success") is True:
+
+            # success alone is not enough: older records were written with
+            # success true and json_valid false, and exporting those puts an
+            # unparsed reply in the sheet as if it were an answer.
+            usable = (
+                record.get("success") is True
+                and record.get("json_valid") is True
+            )
+
+            if usable:
                 best[key] = record
-            else:
-                failures[key] = record.get("error") or "unknown error"
+                failures.pop(key, None)
+            elif key not in best:
+                failures[key] = record.get("error") or "generation failed"
 
     return best, failures, run_ids, questions
 
@@ -244,7 +291,7 @@ COLUMNS = [
     ("B secs", 8, CENTRE),
     ("R secs", 8, CENTRE),
     ("RAG evidence check", 22, WRAP),
-    ("RAG eligibility gate", 30, WRAP),
+    ("RAG row criteria", 30, WRAP),
 ]
 
 
@@ -273,7 +320,9 @@ def build_results_sheet(sheet, best, failures, questions, vignette_ids):
         cell = sheet.cell(row=2, column=column, value=header)
         cell.fill = SHARED_FILL
         cell.font = HEADER_FONT
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.alignment = Alignment(
+            horizontal="center", vertical="center", wrap_text=True
+        )
         sheet.column_dimensions[get_column_letter(column)].width = width
 
     sheet.row_dimensions[1].height = 20
@@ -297,7 +346,9 @@ def build_results_sheet(sheet, best, failures, questions, vignette_ids):
 
         for record in (baseline, rag):
             seconds = (record or {}).get("execution_time_seconds")
-            values.append(round(seconds, 1) if isinstance(seconds, (int, float)) else "")
+            values.append(
+                round(seconds, 1) if isinstance(seconds, (int, float)) else ""
+            )
 
         values.append(evidence_summary(rag))
         values.append(eligibility_summary(rag))
@@ -336,15 +387,14 @@ def build_summary_sheet(sheet, best, failures, run_ids):
         if record.get("generation_success", record.get("success"))
     )
     valid = sum(
-        1
-        for record in best.values()
-        if record.get("json_valid", parse_json_response(record.get("response")) is not None)
+        1 for record in best.values()
+        if record.get("json_valid",
+                      parse_json_response(record.get("response")) is not None)
     )
     scored = sum(
         1 for record in best.values()
         if record.get("clinical_evaluation_complete")
     )
-    total = len(best) or 1
     rows.append(("Generations completed", f"{completed} of {len(best)}"))
     rows.append(("Responses with valid JSON", f"{valid} of {len(best)}"))
     rows.append(("Clinically scored", f"{scored} of {len(best)}"))
@@ -354,7 +404,8 @@ def build_summary_sheet(sheet, best, failures, run_ids):
     rows.append(("num_ctx", model.get("context_window", "")))
 
     retrieval = next(
-        (r.get("retrieval_settings") for r in best.values() if r.get("arm") == "rag"), None
+        (r.get("retrieval_settings") for r in best.values() if r.get("arm") == "rag"),
+        None,
     )
     if retrieval:
         rows.append(("Retriever", retrieval.get("retriever", "")))
@@ -418,9 +469,11 @@ def main():
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     written = save_workbook(workbook, OUT_PATH)
 
-    pairs = len(best)
     print(f"Wrote {written}")
-    print(f"  {len(vignette_ids)} vignettes, {pairs} of {len(vignette_ids) * 2} responses completed")
+    print(
+        f"  {len(vignette_ids)} vignettes, "
+        f"{len(best)} of {len(vignette_ids) * 2} responses completed"
+    )
 
 
 if __name__ == "__main__":

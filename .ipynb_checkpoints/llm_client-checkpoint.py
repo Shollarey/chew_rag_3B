@@ -1,0 +1,112 @@
+"""Direct Ollama HTTP client.
+
+Replaces llama_index for the one thing this pipeline used it for: send one
+prompt to a local model, read the reply back.
+
+Why it had to go. A debug run posted the same prompt and the same schema two
+ways. Through llama_index's Ollama.complete() the reply was 2,846 characters
+of Markdown prose that invented an entire decision row -- "Unit id: 101 -
+Severe Malaria (Children < 5 years)" -- which does not exist in the corpus.
+Posted straight to /api/chat with format=RESPONSE_SCHEMA, the same model
+returned 351 characters of valid JSON in 111 tokens with done_reason "stop".
+The wrapper was not passing the schema through, and was not disabling Qwen3's
+thinking block, so every generation in the recorded runs was unconstrained
+prose that then failed to parse.
+
+A second finding from the same run: with format="json" instead of a schema and
+no explicit think flag, the model spent all 768 output tokens thinking and
+returned an empty string with done_reason "length". Thinking must be turned off
+explicitly, not left to the wrapper's defaults.
+
+Only the standard library is used, so this file has no requirements of its own.
+"""
+
+import json
+import time
+import urllib.error
+import urllib.request
+
+OLLAMA_HOST = "http://127.0.0.1:11434"
+
+
+class GenerationError(RuntimeError):
+    """Anything that stopped the model producing a reply."""
+
+
+class OllamaClient:
+    """One chat call per prompt, schema-constrained."""
+
+    def __init__(
+        self,
+        model,
+        context_window,
+        temperature=0.0,
+        max_output_tokens=768,
+        schema=None,
+        thinking=False,
+        timeout=600.0,
+        host=OLLAMA_HOST,
+    ):
+        self.model = model
+        self.context_window = context_window
+        self.temperature = temperature
+        self.max_output_tokens = max_output_tokens
+        self.schema = schema
+        self.thinking = thinking
+        self.timeout = timeout
+        self.host = host.rstrip("/")
+
+        # Diagnostics the caller records on each row. "length" means the reply
+        # was cut off by num_predict; "stop" means the model finished.
+        self.last_done_reason = None
+        self.last_eval_count = None
+
+    def _body(self, prompt):
+        body = {
+            "model": self.model,
+            "stream": False,
+            "messages": [{"role": "user", "content": prompt}],
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": self.max_output_tokens,
+                "num_ctx": self.context_window,
+            },
+        }
+        if self.schema is not None:
+            body["format"] = self.schema
+        if self.thinking is not None:
+            body["think"] = bool(self.thinking)
+        return body
+
+    def generate(self, prompt):
+        """Return (text, elapsed_seconds). Raises GenerationError."""
+        request = urllib.request.Request(
+            f"{self.host}/api/chat",
+            data=json.dumps(self._body(prompt)).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+
+        start = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                payload = json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")
+            raise GenerationError(f"Ollama HTTP {error.code}: {detail}") from error
+        except urllib.error.URLError as error:
+            raise GenerationError(
+                f"Ollama unreachable at {self.host}: {error}"
+            ) from error
+
+        elapsed = time.monotonic() - start
+
+        if "error" in payload:
+            raise GenerationError(str(payload["error"]))
+
+        message = payload.get("message") or {}
+        text = message.get("content") or ""
+
+        self.last_done_reason = payload.get("done_reason")
+        self.last_eval_count = payload.get("eval_count")
+
+        return text, elapsed

@@ -1,26 +1,20 @@
 """Run the baseline and RAG arms over the clinical vignettes.
 
-Changes from the previous version:
+Generation goes through llm_client.OllamaClient, which posts to Ollama's
+/api/chat with the response schema as `format` and Qwen3's thinking block
+explicitly disabled.
 
-1. num_ctx is 4096, not 2048. Ollama silently drops tokens off the FRONT of
-   the prompt when the window is exceeded, so the old setting could delete
-   the system prompt -- the anti-hallucination guardrail -- while leaving the
-   passages intact. Every prompt is now sized and the risk is recorded
-   explicitly in the output, so a truncated run is visible rather than
-   looking like a badly-behaved model.
+That change was forced by a measurement. The same prompt and schema sent
+through llama_index's Ollama.complete() came back as 2,846 characters of
+Markdown prose that invented a decision row ("Unit id: 101 - Severe Malaria"),
+while a direct /api/chat call returned 351 characters of valid JSON in 111
+tokens. Every generation in the earlier runs was unconstrained prose that
+could never have parsed, and the "not valid JSON" warnings were the symptom of
+a wrapper, not of the model.
 
-2. Retrieval goes through the hybrid retriever, and every passage's
-   provenance (chapter, row, printed page, severity, referral modality) is
-   stored with the response, so a reviewer can check the source page.
-
-3. The retrieval configuration is written into each record. Without it the
-   results file cannot tell you which settings produced which answer, which
-   makes any ablation impossible to reconstruct after the fact.
-
-4. generate_response returns (text, elapsed, parsed). Both arms must unpack
-   all three. The RAG arm was left unpacking two after the return value grew,
-   which raised "too many values to unpack (expected 2)" on every vignette
-   and discarded a reply that had already been generated.
+Also recorded now: stop_reason. "length" means the reply hit num_predict and
+was cut off; "stop" means the model finished on its own. Without that field a
+truncated reply and a complete one look identical in the results file.
 """
 
 import json
@@ -29,10 +23,10 @@ import uuid
 from datetime import datetime
 
 import pandas as pd
-from llama_index.llms.ollama import Ollama
 
 import config
 from context_assembly import assemble_context, estimate_tokens
+from llm_client import OllamaClient
 from prompts import RESPONSE_SCHEMA, SYSTEM_PROMPT, build_prompt
 from query_expansion import expand_queries
 from responses import check_evidence, looks_truncated, parse_json_response
@@ -170,7 +164,7 @@ def load_completed_pairs():
 # GENERATION
 # --------------------------------------------------
 
-def generate_response(llm, full_prompt, attempts=2):
+def generate_response(client, full_prompt, attempts=2):
     """Return (text, elapsed, parsed).
 
     A reply that will not parse is retried once before being recorded. With
@@ -179,14 +173,13 @@ def generate_response(llm, full_prompt, attempts=2):
     [unparsed] row.
 
     Callers must unpack three values. If this signature changes again, both
-    call sites in main() change with it.
+    call sites in main() change with it -- the RAG arm once broke because it
+    still expected two.
     """
     text, elapsed, parsed = None, 0.0, None
 
     for _ in range(attempts):
-        start_time = datetime.now()
-        text = str(llm.complete(full_prompt))
-        elapsed = (datetime.now() - start_time).total_seconds()
+        text, elapsed = client.generate(full_prompt)
         parsed = parse_json_response(text)
         if parsed is not None:
             break
@@ -214,24 +207,17 @@ def main():
     completed = load_completed_pairs()
     print(f"Previously completed responses: {len(completed)}")
 
-    print("\nLoading local language model...")
+    print("\nConnecting to local model...")
 
-    llm_kwargs = {
-        "model": config.LLM_MODEL,
-        "request_timeout": config.LLM_REQUEST_TIMEOUT,
-        "context_window": config.LLM_CONTEXT_WINDOW,
-        "temperature": config.LLM_TEMPERATURE,
-        "additional_kwargs": {
-            "num_predict": config.LLM_MAX_OUTPUT_TOKENS,
-            "format": RESPONSE_SCHEMA,
-        },
-    }
-
-    # Apply Qwen3-specific thinking configuration only when required.
-    if config.LLM_THINKING is not None:
-        llm_kwargs["thinking"] = config.LLM_THINKING
-
-    llm = Ollama(**llm_kwargs)
+    client = OllamaClient(
+        model=config.LLM_MODEL,
+        context_window=config.LLM_CONTEXT_WINDOW,
+        temperature=config.LLM_TEMPERATURE,
+        max_output_tokens=config.LLM_MAX_OUTPUT_TOKENS,
+        schema=RESPONSE_SCHEMA,
+        thinking=config.LLM_THINKING,
+        timeout=config.LLM_REQUEST_TIMEOUT,
+    )
 
     print("Loading hybrid retriever (embedder, BM25, reranker)...")
     retriever = get_retriever()
@@ -242,6 +228,7 @@ def main():
         "temperature": config.LLM_TEMPERATURE,
         "max_output_tokens": config.LLM_MAX_OUTPUT_TOKENS,
         "json_mode": "schema",
+        "client": "ollama /api/chat",
     }
 
     retrieval_settings = {
@@ -289,6 +276,7 @@ def main():
     print(f"Token counter: {counter_name()}")
     print(f"Top K:     {config.TOP_K}")
     print(f"Rerank:    {config.RERANK_MODE}")
+    print(f"Parents:   {config.PARENT_CONTEXT_MODE}")
     print(f"Output:    {config.RESULT_FILE}")
     print("=" * 62)
 
@@ -301,6 +289,15 @@ def main():
                 f"~{budget_tokens} budget. Ollama will truncate the front."
             )
         return estimate, risk
+
+    def note_stop_reason(record):
+        record["stop_reason"] = client.last_done_reason
+        record["output_tokens"] = client.last_eval_count
+        if client.last_done_reason == "length":
+            print(
+                "  WARNING: reply hit the output cap "
+                f"({config.LLM_MAX_OUTPUT_TOKENS} tokens) and was cut off."
+            )
 
     for position, row in enumerate(vignettes.itertuples(index=False), start=1):
         vignette_id = str(row.vignette_id)
@@ -349,13 +346,14 @@ def main():
             }
 
             try:
-                response, elapsed, parsed = generate_response(llm, full_prompt)
+                response, elapsed, parsed = generate_response(client, full_prompt)
                 record["response"] = response
                 record["execution_time_seconds"] = elapsed
                 record["generation_success"] = True
                 record["parsed"] = parsed
                 record["json_valid"] = parsed is not None
                 record["clinical_evaluation_complete"] = None
+                note_stop_reason(record)
 
                 if parsed is None:
                     record["parse_error"] = (
@@ -508,7 +506,7 @@ def main():
             # Three values, because generate_response returns three. This was
             # unpacking two and raising ValueError on every single vignette
             # after the reply had already been generated and paid for.
-            response, elapsed, parsed = generate_response(llm, full_prompt)
+            response, elapsed, parsed = generate_response(client, full_prompt)
             record["response"] = response
             record["execution_time_seconds"] = elapsed
 
@@ -520,6 +518,7 @@ def main():
             record["parsed"] = parsed
             record["json_valid"] = parsed is not None
             record["clinical_evaluation_complete"] = None
+            note_stop_reason(record)
 
             if not record["json_valid"]:
                 record["parse_error"] = (

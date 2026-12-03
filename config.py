@@ -149,3 +149,31 @@ LLM_REQUEST_TIMEOUT = 600.0
 
 # Warn if the assembled prompt is estimated to fill more than this fraction.
 CONTEXT_SAFETY_MARGIN = 0.85
+
+# --------------------------------------------------
+# STAGED RETRIEVAL AND CONTEXT ASSEMBLY
+# --------------------------------------------------
+TOKENIZER = "auto"
+
+MAX_CONFLICT_SIBLINGS = 1
+DEMOTE_CHAPTER_CONTEXT = True
+BUDGET_AWARE_ASSEMBLY = True
+ASSEMBLY_SAFETY_TOKENS = 128
+
+RERANK_MODE = "off"        # "off" | "window" | "full"
+RERANK_WINDOW = 8
+
+PARENT_CONTEXT_MODE = "attach"
+PARENT_CONTEXT_MAX_CHAPTERS = 1
+PARENT_CONTEXT_MAX_TOKENS = 350
+
+MULTI_QUERY_ENABLED = True
+MULTI_QUERY_MAX_QUERIES = 3
+
+MMR_ENABLED = False
+MMR_LAMBDA = 0.7
+
+REQUIRE_ELIGIBILITY = True
+NORMALISE_EVIDENCE_IDS = True
+
+LLM_MAX_OUTPUT_TOKENS = 768

@@ -16,6 +16,11 @@ Changes from the previous version:
 3. The retrieval configuration is written into each record. Without it the
    results file cannot tell you which settings produced which answer, which
    makes any ablation impossible to reconstruct after the fact.
+
+4. generate_response returns (text, elapsed, parsed). Both arms must unpack
+   all three. The RAG arm was left unpacking two after the return value grew,
+   which raised "too many values to unpack (expected 2)" on every vignette
+   and discarded a reply that had already been generated.
 """
 
 import json
@@ -28,13 +33,16 @@ from llama_index.llms.ollama import Ollama
 
 import config
 from context_assembly import assemble_context, estimate_tokens
-from query_expansion import expand_queries
-from tokens import counter_name
-from prompts import SYSTEM_PROMPT, build_prompt
-from responses import check_evidence, parse_json_response
-from retrieval import get_retriever
 from prompts import RESPONSE_SCHEMA, SYSTEM_PROMPT, build_prompt
+from query_expansion import expand_queries
 from responses import check_evidence, looks_truncated, parse_json_response
+from retrieval import get_retriever
+from tokens import counter_name
+
+
+# --------------------------------------------------
+# PREFLIGHT
+# --------------------------------------------------
 
 def require_ollama():
     """Fail fast rather than making 2 x N doomed generation calls.
@@ -66,9 +74,6 @@ def require_ollama():
         )
 
 
-# Rough characters-per-token for English prose. Deliberately conservative:
-# over-estimating triggers a warning you can dismiss, under-estimating lets a
-# truncated run through unnoticed.
 # --------------------------------------------------
 # INPUT
 # --------------------------------------------------
@@ -91,6 +96,19 @@ def load_vignettes():
         raise ValueError("Some vignettes have missing IDs.")
     if frame["vignette"].isna().any():
         raise ValueError("Some vignettes have missing clinical text.")
+
+    # Five vignettes carry a leftover "Return JSON only, with exactly these
+    # keys: condition, severity, red_flags, disposition, actions" block inside
+    # the cell. It contradicts RESPONSE_SCHEMA, which `format` forces the model
+    # to obey, so the model was receiving two output contracts at once. Strip
+    # it here so the stored record is clean too, and fix the spreadsheet as
+    # well -- this is a backstop, not the fix.
+    frame["vignette"] = (
+        frame["vignette"]
+        .astype(str)
+        .str.split("Return JSON only").str[0]
+        .str.strip()
+    )
 
     frame["vignette_id"] = frame["vignette_id"].astype(str).str.strip()
     frame["vignette"] = frame["vignette"].astype(str).str.strip()
@@ -148,6 +166,10 @@ def load_completed_pairs():
     return completed
 
 
+# --------------------------------------------------
+# GENERATION
+# --------------------------------------------------
+
 def generate_response(llm, full_prompt, attempts=2):
     """Return (text, elapsed, parsed).
 
@@ -155,6 +177,9 @@ def generate_response(llm, full_prompt, attempts=2):
     format constrained to RESPONSE_SCHEMA a failure here means truncation or a
     dead model, both of which are worth one more sample rather than a permanent
     [unparsed] row.
+
+    Callers must unpack three values. If this signature changes again, both
+    call sites in main() change with it.
     """
     text, elapsed, parsed = None, 0.0, None
 
@@ -263,8 +288,19 @@ def main():
           f"- {config.ASSEMBLY_SAFETY_TOKENS} slack)")
     print(f"Token counter: {counter_name()}")
     print(f"Top K:     {config.TOP_K}")
+    print(f"Rerank:    {config.RERANK_MODE}")
     print(f"Output:    {config.RESULT_FILE}")
     print("=" * 62)
+
+    def prompt_size(full_prompt):
+        estimate = estimate_tokens(full_prompt)
+        risk = estimate > budget_tokens
+        if risk:
+            print(
+                f"  WARNING: prompt is ~{estimate} tokens, above the "
+                f"~{budget_tokens} budget. Ollama will truncate the front."
+            )
+        return estimate, risk
 
     for position, row in enumerate(vignettes.itertuples(index=False), start=1):
         vignette_id = str(row.vignette_id)
@@ -272,16 +308,6 @@ def main():
         clinical_domain = getattr(row, "clinical_domain", None)
 
         print(f"\n[{position}/{len(vignettes)}] {vignette_id}")
-
-        def prompt_size(full_prompt):
-            estimate = estimate_tokens(full_prompt)
-            risk = estimate > budget_tokens
-            if risk:
-                print(
-                    f"  WARNING: prompt is ~{estimate} tokens, above the "
-                    f"~{budget_tokens} budget. Ollama will truncate the front."
-                )
-            return estimate, risk
 
         # ------------------------------------------
         # ARM A: BASELINE
@@ -330,7 +356,7 @@ def main():
                 record["parsed"] = parsed
                 record["json_valid"] = parsed is not None
                 record["clinical_evaluation_complete"] = None
-    
+
                 if parsed is None:
                     record["parse_error"] = (
                         "response truncated before the object closed"
@@ -338,20 +364,22 @@ def main():
                         else "response is not valid JSON"
                     )
                     print(f"  WARNING: {record['parse_error']}.")
-    
+
                 # success now means "generated AND parsed". It used to mean only
                 # "generated", which made every broken reply look finished and
                 # caused re-runs to skip the rows that most needed regenerating.
                 record["success"] = record["generation_success"] and record["json_valid"]
-        
+
             except Exception as error:
-                    record["error"] = str(error)
-                    record["generation_success"] = False
-                    record["json_valid"] = False
-                    record["clinical_evaluation_complete"] = None
-                    print(f"  Baseline failed: {error}")
-    
-                    save_result(record)
+                record["error"] = str(error)
+                record["generation_success"] = False
+                record["json_valid"] = False
+                record["clinical_evaluation_complete"] = None
+                print(f"  Baseline failed: {error}")
+
+            # Saved outside the try/except so a failed baseline is still
+            # written once, whatever went wrong.
+            save_result(record)
 
             if record["success"]:
                 completed.add((vignette_id, "baseline"))
@@ -477,7 +505,10 @@ def main():
         }
 
         try:
-            response, elapsed = generate_response(llm, full_prompt)
+            # Three values, because generate_response returns three. This was
+            # unpacking two and raising ValueError on every single vignette
+            # after the reply had already been generated and paid for.
+            response, elapsed, parsed = generate_response(llm, full_prompt)
             record["response"] = response
             record["execution_time_seconds"] = elapsed
 
@@ -486,13 +517,17 @@ def main():
             # clinically wrong; and clinical scoring happens later, by a person
             # or a rubric, so it starts as None rather than being assumed true.
             record["generation_success"] = True
-            record["parsed"] = parse_json_response(response)
-            record["json_valid"] = record["parsed"] is not None
+            record["parsed"] = parsed
+            record["json_valid"] = parsed is not None
             record["clinical_evaluation_complete"] = None
 
             if not record["json_valid"]:
-                record["parse_error"] = "response is not valid JSON"
-                print("  WARNING: RAG response is not valid JSON.")
+                record["parse_error"] = (
+                    "response truncated before the object closed"
+                    if looks_truncated(response)
+                    else "response is not valid JSON"
+                )
+                print(f"  WARNING: {record['parse_error']}.")
             else:
                 record["evidence_check"] = check_evidence(
                     record["parsed"],
@@ -504,8 +539,13 @@ def main():
                 total = record["evidence_check"]["total"]
                 if total and resolved < total:
                     print(f"  Evidence ids resolved: {resolved}/{total}.")
-            record["success"] = record["generation_success"]
+
+            # Same definition of success as the baseline arm. This used to be
+            # generation alone, so a RAG row with unparseable JSON was recorded
+            # as a success and skewed the completion counts.
+            record["success"] = record["generation_success"] and record["json_valid"]
             print(f"  RAG done in {elapsed:.1f}s.")
+
         except Exception as error:
             record["error"] = str(error)
             record["generation_success"] = False

@@ -4,6 +4,14 @@ Split out of experiment.py so it can be imported and tested without Ollama,
 llama_index or pandas installed. Nothing here talks to a model; it decides
 which passages the model is allowed to see and how much of the window they
 cost, which is precisely the part the audited run got wrong.
+
+Rendering note. Each decision row's text field already begins with its own
+header -- "Chapter 2.3 FEVER (printed pages 53-56)", "Decision row I",
+"Printed page: 53", "Severity as printed: ...". The outer block used to print
+the page and the severity again on top of that, so every passage paid twice
+for both. At four passages that was ~80 wasted tokens; at six it is worth
+removing. The text itself is never altered, because the prompt requires the
+model to copy actions exactly as printed.
 """
 
 import config
@@ -13,7 +21,6 @@ from tokens import count_tokens, truncate_to_tokens
 # tokenizer where one is installed; the alias keeps old call sites working and
 # the two names are intentionally the same function.
 estimate_tokens = count_tokens
-
 
 
 def _render_block(unit, passage_number):
@@ -27,12 +34,13 @@ def _render_block(unit, passage_number):
 
     meta = unit.metadata
 
+    # Page is deliberately absent: the row text prints "Printed page: N"
+    # itself, a few lines below this header.
     location = " | ".join(
         part
         for part in (
             f"Chapter {meta.get('chapter_id')}" if meta.get("chapter_id") else None,
             f"row {meta.get('row_id')}" if meta.get("row_id") else None,
-            f"printed page {meta.get('page_start')}" if meta.get("page_start") else None,
             meta.get("block_type"),
         )
         if part
@@ -52,6 +60,7 @@ def _render_block(unit, passage_number):
             lines.append(f"Parent of: {attached}")
         if getattr(unit, "parent_truncated", False):
             lines.append("Note: the section text is truncated for length.")
+
     # The unit id is what the model has to copy into "evidence". It was
     # previously only implied by the Source line, so every record invented its
     # own format; printing it verbatim makes the contract copyable.
@@ -60,8 +69,10 @@ def _render_block(unit, passage_number):
     if meta.get("variant"):
         lines.append(f"Variant: {meta['variant']}")
 
-    if meta.get("severity_raw"):
-        lines.append(f"Severity as printed: {meta['severity_raw']}")
+    # Printed only for units whose text does not already carry the same line.
+    severity = meta.get("severity_raw")
+    if severity and "Severity as printed" not in (unit.text or ""):
+        lines.append(f"Severity as printed: {severity}")
 
     if meta.get("referral_modality"):
         lines.append(f"Referral modality: {meta['referral_modality']}")
@@ -180,5 +191,3 @@ def build_reference_context(retrieved_units, budget_tokens=None):
         retrieved_units, budget_tokens=budget_tokens
     )
     return context
-
-

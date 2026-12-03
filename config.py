@@ -118,7 +118,7 @@ if ACTIVE_MODEL == "qwen3_8b":
     LLM_MODEL = "qwen3:8b"
     LLM_TEMPERATURE = 0.0
     LLM_CONTEXT_WINDOW = 4096
-    LLM_MAX_OUTPUT_TOKENS = 512
+    LLM_MAX_OUTPUT_TOKENS = 1400
     LLM_THINKING = False
 
     # Preserve existing Qwen3 results.
@@ -132,7 +132,7 @@ elif ACTIVE_MODEL == "qwen2_5_14b":
     LLM_MODEL = "qwen2.5:14b"
     LLM_TEMPERATURE = 0.0
     LLM_CONTEXT_WINDOW = 4096
-    LLM_MAX_OUTPUT_TOKENS = 512
+    LLM_MAX_OUTPUT_TOKENS = 1400
     LLM_THINKING = None
 
     # Separate Qwen2.5 results.

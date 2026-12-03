@@ -27,10 +27,14 @@ import pandas as pd
 from llama_index.llms.ollama import Ollama
 
 import config
+from context_assembly import assemble_context, estimate_tokens
+from query_expansion import expand_queries
+from tokens import counter_name
 from prompts import SYSTEM_PROMPT, build_prompt
-from responses import parse_json_response
+from responses import check_evidence, parse_json_response
 from retrieval import get_retriever
-
+from prompts import RESPONSE_SCHEMA, SYSTEM_PROMPT, build_prompt
+from responses import check_evidence, looks_truncated, parse_json_response
 
 def require_ollama():
     """Fail fast rather than making 2 x N doomed generation calls.
@@ -65,13 +69,6 @@ def require_ollama():
 # Rough characters-per-token for English prose. Deliberately conservative:
 # over-estimating triggers a warning you can dismiss, under-estimating lets a
 # truncated run through unnoticed.
-CHARS_PER_TOKEN = 3.5
-
-
-def estimate_tokens(text):
-    return int(len(text) / CHARS_PER_TOKEN) + 1
-
-
 # --------------------------------------------------
 # INPUT
 # --------------------------------------------------
@@ -110,63 +107,6 @@ def load_vignettes():
 # CONTEXT ASSEMBLY
 # --------------------------------------------------
 
-def build_reference_context(retrieved_units):
-    """Render retrieved units as labelled evidence blocks."""
-    blocks = []
-
-    passage_number = 0
-
-    for unit in retrieved_units:
-        if unit.is_conflict_expansion:
-            header = "[CONFLICTING PASSAGE]"
-        else:
-            passage_number += 1
-            header = f"[Passage {passage_number}]"
-
-        meta = unit.metadata
-
-        location = " | ".join(
-            part
-            for part in (
-                f"Chapter {meta.get('chapter_id')}" if meta.get("chapter_id") else None,
-                f"row {meta.get('row_id')}" if meta.get("row_id") else None,
-                f"printed page {meta.get('page_start')}" if meta.get("page_start") else None,
-                meta.get("block_type"),
-            )
-            if part
-        )
-
-        lines = [header, f"Source: {location}"]
-
-        if meta.get("variant"):
-            lines.append(f"Variant: {meta['variant']}")
-
-        if meta.get("severity_raw"):
-            lines.append(f"Severity as printed: {meta['severity_raw']}")
-
-        if meta.get("referral_modality"):
-            lines.append(f"Referral modality: {meta['referral_modality']}")
-
-        if meta.get("dose_unresolved"):
-            lines.append(
-                "Note: the source prints no dose quantity for this row."
-            )
-
-        if meta.get("conflict_group"):
-            register = meta.get("unresolved_register_item")
-            label = "The transcription flags this row as disputed"
-            if register:
-                label += f" (regulator register {register}, unresolved)"
-            lines.append(f"Note: {label}.")
-
-        lines.append("Content:")
-        lines.append(unit.text)
-
-        blocks.append("\n".join(lines))
-
-    return "\n\n".join(blocks)
-
-
 def extract_retrieval_metadata(retrieved_units):
     """Structured provenance for the results file."""
     records = []
@@ -200,7 +140,7 @@ def load_completed_pairs():
                 continue
             try:
                 record = json.loads(line)
-                if record.get("success") is True:
+                if record.get("success") is True and record.get("json_valid") is True:
                     completed.add((str(record["vignette_id"]), record["arm"]))
             except (json.JSONDecodeError, KeyError):
                 continue
@@ -208,11 +148,25 @@ def load_completed_pairs():
     return completed
 
 
-def generate_response(llm, full_prompt):
-    start_time = datetime.now()
-    response = llm.complete(full_prompt)
-    elapsed = (datetime.now() - start_time).total_seconds()
-    return str(response), elapsed
+def generate_response(llm, full_prompt, attempts=2):
+    """Return (text, elapsed, parsed).
+
+    A reply that will not parse is retried once before being recorded. With
+    format constrained to RESPONSE_SCHEMA a failure here means truncation or a
+    dead model, both of which are worth one more sample rather than a permanent
+    [unparsed] row.
+    """
+    text, elapsed, parsed = None, 0.0, None
+
+    for _ in range(attempts):
+        start_time = datetime.now()
+        text = str(llm.complete(full_prompt))
+        elapsed = (datetime.now() - start_time).total_seconds()
+        parsed = parse_json_response(text)
+        if parsed is not None:
+            break
+
+    return text, elapsed, parsed
 
 
 # --------------------------------------------------
@@ -243,7 +197,8 @@ def main():
         "context_window": config.LLM_CONTEXT_WINDOW,
         "temperature": config.LLM_TEMPERATURE,
         "additional_kwargs": {
-            "num_predict": config.LLM_MAX_OUTPUT_TOKENS
+            "num_predict": config.LLM_MAX_OUTPUT_TOKENS,
+            "format": RESPONSE_SCHEMA,
         },
     }
 
@@ -261,7 +216,7 @@ def main():
         "context_window": config.LLM_CONTEXT_WINDOW,
         "temperature": config.LLM_TEMPERATURE,
         "max_output_tokens": config.LLM_MAX_OUTPUT_TOKENS,
-        "json_mode": True,
+        "json_mode": "schema",
     }
 
     retrieval_settings = {
@@ -273,16 +228,40 @@ def main():
         "candidate_k": config.CANDIDATE_K,
         "rrf_k": config.RRF_K,
         "rerank_model": config.RERANK_MODEL if config.RERANK_ENABLED else None,
+        "rerank_mode": config.RERANK_MODE,
+        "rerank_window": config.RERANK_WINDOW,
         "expand_open_conflicts": config.EXPAND_OPEN_CONFLICTS,
+        "max_conflict_siblings": config.MAX_CONFLICT_SIBLINGS,
+        "max_context_units": config.MAX_CONTEXT_UNITS,
+        "demote_chapter_context": config.DEMOTE_CHAPTER_CONTEXT,
+        "budget_aware_assembly": config.BUDGET_AWARE_ASSEMBLY,
+        "require_eligibility": config.REQUIRE_ELIGIBILITY,
+        "normalise_evidence_ids": config.NORMALISE_EVIDENCE_IDS,
+        "assembly_budget_tokens": None,
+        "parent_context_mode": config.PARENT_CONTEXT_MODE,
+        "parent_context_max_chapters": config.PARENT_CONTEXT_MAX_CHAPTERS,
+        "parent_context_max_tokens": config.PARENT_CONTEXT_MAX_TOKENS,
+        "multi_query_enabled": config.MULTI_QUERY_ENABLED,
+        "multi_query_max_queries": config.MULTI_QUERY_MAX_QUERIES,
+        "mmr_enabled": config.MMR_ENABLED,
+        "mmr_lambda": config.MMR_LAMBDA,
+        "token_counter": counter_name(),
     }
 
-    budget_tokens = int(config.LLM_CONTEXT_WINDOW * config.CONTEXT_SAFETY_MARGIN)
+    # Reserve for the model's own answer explicitly instead of shaving a
+    # percentage off the window and hoping. The old 0.85 margin gave 3,481
+    # tokens of prompt room and treated the reply as free.
+    reserve_tokens = config.LLM_MAX_OUTPUT_TOKENS + config.ASSEMBLY_SAFETY_TOKENS
+    budget_tokens = config.LLM_CONTEXT_WINDOW - reserve_tokens
     at_risk = 0
 
     print("\nStarting experiment...")
     print(f"Model:     {config.LLM_MODEL}")
     print(f"num_ctx:   {config.LLM_CONTEXT_WINDOW}")
-    print(f"Prompt budget: ~{budget_tokens} tokens")
+    print(f"Prompt budget: {budget_tokens} tokens "
+          f"({config.LLM_CONTEXT_WINDOW} window - {config.LLM_MAX_OUTPUT_TOKENS} reply "
+          f"- {config.ASSEMBLY_SAFETY_TOKENS} slack)")
+    print(f"Token counter: {counter_name()}")
     print(f"Top K:     {config.TOP_K}")
     print(f"Output:    {config.RESULT_FILE}")
     print("=" * 62)
@@ -336,25 +315,43 @@ def main():
                 "retrieved_passages": [],
                 "response": None,
                 "execution_time_seconds": None,
+                "generation_success": False,
+                "json_valid": False,
+                "clinical_evaluation_complete": None,
                 "success": False,
                 "error": None,
             }
 
             try:
-                response, elapsed = generate_response(llm, full_prompt)
+                response, elapsed, parsed = generate_response(llm, full_prompt)
                 record["response"] = response
                 record["execution_time_seconds"] = elapsed
-                record["parsed"] = parse_json_response(response)
-                if record["parsed"] is None:
-                    record["parse_error"] = "response is not valid JSON"
-                    print("  WARNING: baseline response is not valid JSON.")
-                record["success"] = True
-                print(f"  Baseline done in {elapsed:.1f}s.")
+                record["generation_success"] = True
+                record["parsed"] = parsed
+                record["json_valid"] = parsed is not None
+                record["clinical_evaluation_complete"] = None
+    
+                if parsed is None:
+                    record["parse_error"] = (
+                        "response truncated before the object closed"
+                        if looks_truncated(response)
+                        else "response is not valid JSON"
+                    )
+                    print(f"  WARNING: {record['parse_error']}.")
+    
+                # success now means "generated AND parsed". It used to mean only
+                # "generated", which made every broken reply look finished and
+                # caused re-runs to skip the rows that most needed regenerating.
+                record["success"] = record["generation_success"] and record["json_valid"]
+        
             except Exception as error:
-                record["error"] = str(error)
-                print(f"  Baseline failed: {error}")
-
-            save_result(record)
+                    record["error"] = str(error)
+                    record["generation_success"] = False
+                    record["json_valid"] = False
+                    record["clinical_evaluation_complete"] = None
+                    print(f"  Baseline failed: {error}")
+    
+                    save_result(record)
 
             if record["success"]:
                 completed.add((vignette_id, "baseline"))
@@ -373,8 +370,37 @@ def main():
 
         try:
             retrieved = retriever.retrieve(vignette_text)
+
+            # What is left of the window once the system prompt and the
+            # vignette are in it. Counting only the context was the bug: the
+            # passage block fits and the assembled prompt still overflows.
+            available = None
+            if config.BUDGET_AWARE_ASSEMBLY:
+                available = (
+                    budget_tokens
+                    - estimate_tokens(SYSTEM_PROMPT)
+                    - estimate_tokens(build_prompt(vignette=vignette_text))
+                    - config.ASSEMBLY_SAFETY_TOKENS
+                )
+                retrieval_settings["assembly_budget_tokens"] = available
+
+            query_variants = expand_queries(vignette_text)
+            parents = [unit.unit_id for unit in retrieved
+                       if getattr(unit, "is_parent_context", False)]
+
+            reference_context, dropped = assemble_context(
+                retrieved, budget_tokens=available
+            )
+            if dropped:
+                print(
+                    f"  Dropped {len(dropped)} passage(s) to stay inside the "
+                    f"window: {', '.join(dropped)}"
+                )
+
             passages = extract_retrieval_metadata(retrieved)
-            reference_context = build_reference_context(retrieved)
+            for passage in passages:
+                passage["dropped_for_budget"] = passage["unit_id"] in dropped
+
             evidence_tokens = estimate_tokens(reference_context)
 
             conflicts = sum(1 for unit in retrieved if unit.is_conflict_expansion)
@@ -396,6 +422,9 @@ def main():
                 "retrieved_passages": [],
                 "response": None,
                 "execution_time_seconds": None,
+                "generation_success": False,
+                "json_valid": False,
+                "clinical_evaluation_complete": None,
                 "success": False,
                 "error": f"Retrieval failed: {error}",
             })
@@ -434,9 +463,15 @@ def main():
             "prompt_token_estimate": token_estimate,
             "prompt_truncation_risk": truncation_risk,
             "evidence_token_estimate": evidence_tokens,
+            "passages_dropped_for_budget": dropped,
+            "query_variants": query_variants,
+            "parent_context_units": parents,
             "retrieved_passages": passages,
             "response": None,
             "execution_time_seconds": None,
+            "generation_success": False,
+            "json_valid": False,
+            "clinical_evaluation_complete": None,
             "success": False,
             "error": None,
         }
@@ -445,14 +480,37 @@ def main():
             response, elapsed = generate_response(llm, full_prompt)
             record["response"] = response
             record["execution_time_seconds"] = elapsed
+
+            # Three separate facts, because they fail separately. A reply can
+            # arrive intact and not be JSON; it can be valid JSON and still be
+            # clinically wrong; and clinical scoring happens later, by a person
+            # or a rubric, so it starts as None rather than being assumed true.
+            record["generation_success"] = True
             record["parsed"] = parse_json_response(response)
-            if record["parsed"] is None:
+            record["json_valid"] = record["parsed"] is not None
+            record["clinical_evaluation_complete"] = None
+
+            if not record["json_valid"]:
                 record["parse_error"] = "response is not valid JSON"
                 print("  WARNING: RAG response is not valid JSON.")
-            record["success"] = True
+            else:
+                record["evidence_check"] = check_evidence(
+                    record["parsed"],
+                    [passage["unit_id"] for passage in passages],
+                    normalise=config.NORMALISE_EVIDENCE_IDS,
+                    corpus_unit_ids=retriever.ids,
+                )
+                resolved = record["evidence_check"]["resolved"]
+                total = record["evidence_check"]["total"]
+                if total and resolved < total:
+                    print(f"  Evidence ids resolved: {resolved}/{total}.")
+            record["success"] = record["generation_success"]
             print(f"  RAG done in {elapsed:.1f}s.")
         except Exception as error:
             record["error"] = str(error)
+            record["generation_success"] = False
+            record["json_valid"] = False
+            record["clinical_evaluation_complete"] = None
             print(f"  RAG generation failed: {error}")
 
         save_result(record)

@@ -33,7 +33,8 @@ from tokens import counter_name
 from prompts import SYSTEM_PROMPT, build_prompt
 from responses import check_evidence, parse_json_response
 from retrieval import get_retriever
-
+from prompts import RESPONSE_SCHEMA, SYSTEM_PROMPT, build_prompt
+from responses import check_evidence, looks_truncated, parse_json_response
 
 def require_ollama():
     """Fail fast rather than making 2 x N doomed generation calls.
@@ -139,7 +140,7 @@ def load_completed_pairs():
                 continue
             try:
                 record = json.loads(line)
-                if record.get("success") is True:
+                if record.get("success") is True and record.get("json_valid") is True:
                     completed.add((str(record["vignette_id"]), record["arm"]))
             except (json.JSONDecodeError, KeyError):
                 continue
@@ -147,11 +148,25 @@ def load_completed_pairs():
     return completed
 
 
-def generate_response(llm, full_prompt):
-    start_time = datetime.now()
-    response = llm.complete(full_prompt)
-    elapsed = (datetime.now() - start_time).total_seconds()
-    return str(response), elapsed
+def generate_response(llm, full_prompt, attempts=2):
+    """Return (text, elapsed, parsed).
+
+    A reply that will not parse is retried once before being recorded. With
+    format constrained to RESPONSE_SCHEMA a failure here means truncation or a
+    dead model, both of which are worth one more sample rather than a permanent
+    [unparsed] row.
+    """
+    text, elapsed, parsed = None, 0.0, None
+
+    for _ in range(attempts):
+        start_time = datetime.now()
+        text = str(llm.complete(full_prompt))
+        elapsed = (datetime.now() - start_time).total_seconds()
+        parsed = parse_json_response(text)
+        if parsed is not None:
+            break
+
+    return text, elapsed, parsed
 
 
 # --------------------------------------------------
@@ -182,7 +197,8 @@ def main():
         "context_window": config.LLM_CONTEXT_WINDOW,
         "temperature": config.LLM_TEMPERATURE,
         "additional_kwargs": {
-            "num_predict": config.LLM_MAX_OUTPUT_TOKENS
+            "num_predict": config.LLM_MAX_OUTPUT_TOKENS,
+            "format": RESPONSE_SCHEMA,
         },
     }
 
@@ -200,7 +216,7 @@ def main():
         "context_window": config.LLM_CONTEXT_WINDOW,
         "temperature": config.LLM_TEMPERATURE,
         "max_output_tokens": config.LLM_MAX_OUTPUT_TOKENS,
-        "json_mode": True,
+        "json_mode": "schema",
     }
 
     retrieval_settings = {
@@ -307,28 +323,35 @@ def main():
             }
 
             try:
-                response, elapsed = generate_response(llm, full_prompt)
+                response, elapsed, parsed = generate_response(llm, full_prompt)
                 record["response"] = response
                 record["execution_time_seconds"] = elapsed
-
                 record["generation_success"] = True
-                record["parsed"] = parse_json_response(response)
-                record["json_valid"] = record["parsed"] is not None
+                record["parsed"] = parsed
+                record["json_valid"] = parsed is not None
                 record["clinical_evaluation_complete"] = None
-
-                if not record["json_valid"]:
-                    record["parse_error"] = "response is not valid JSON"
-                    print("  WARNING: baseline response is not valid JSON.")
-                record["success"] = record["generation_success"]
-                print(f"  Baseline done in {elapsed:.1f}s.")
+    
+                if parsed is None:
+                    record["parse_error"] = (
+                        "response truncated before the object closed"
+                        if looks_truncated(response)
+                        else "response is not valid JSON"
+                    )
+                    print(f"  WARNING: {record['parse_error']}.")
+    
+                # success now means "generated AND parsed". It used to mean only
+                # "generated", which made every broken reply look finished and
+                # caused re-runs to skip the rows that most needed regenerating.
+                record["success"] = record["generation_success"] and record["json_valid"]
+        
             except Exception as error:
-                record["error"] = str(error)
-                record["generation_success"] = False
-                record["json_valid"] = False
-                record["clinical_evaluation_complete"] = None
-                print(f"  Baseline failed: {error}")
-
-            save_result(record)
+                    record["error"] = str(error)
+                    record["generation_success"] = False
+                    record["json_valid"] = False
+                    record["clinical_evaluation_complete"] = None
+                    print(f"  Baseline failed: {error}")
+    
+                    save_result(record)
 
             if record["success"]:
                 completed.add((vignette_id, "baseline"))

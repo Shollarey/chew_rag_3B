@@ -8,30 +8,40 @@ what counts as a parsed response.
 import json
 import re
 
+decoder = json.JSONDecoder()
+
+
+def looks_truncated(text):
+    """True when the reply opens an object and never closes it."""
+    if not text:
+        return False
+    cleaned = str(text).strip()
+    return cleaned.count("{") > cleaned.count("}")
+
 
 def parse_json_response(text):
-    """Pull a JSON object out of the model's reply, tolerating fences.
+    """Return the first complete JSON object in the reply, or None.
 
-    qwen2.5 wraps its JSON in ```json fences and occasionally adds a
-    sentence before it, despite being told not to. Both are recoverable,
-    so neither is treated as a failure.
+    Scans every "{" and tries a real decode from there. The previous version
+    sliced first-"{"-to-last-"}" and called loads once, which failed whenever
+    the reply held two objects or had been cut off mid-array -- and a cut-off
+    reply is the common case when rejected_rows enumerates a whole chapter.
     """
     if not text:
         return None
 
-    cleaned = re.sub(r"```(?:json)?", "", str(text).strip()).strip()
+    cleaned = str(text).strip()
+    cleaned = re.sub(r"```(?:json)?", "", cleaned).strip()
 
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end < start:
-        return None
+    for match in re.finditer(r"\{", cleaned):
+        try:
+            data, _end = decoder.raw_decode(cleaned[match.start():])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
 
-    try:
-        data = json.loads(cleaned[start:end + 1])
-    except json.JSONDecodeError:
-        return None
-
-    return data if isinstance(data, dict) else None
+    return None
 
 
 # --------------------------------------------------

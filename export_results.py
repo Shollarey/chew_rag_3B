@@ -22,6 +22,7 @@ import config
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from responses import check_evidence, looks_truncated, parse_json_response
 
 
 OUT_PATH = config.RESULT_FILE.with_suffix(".xlsx")
@@ -45,7 +46,6 @@ CENTRE = Alignment(vertical="top", horizontal="center", wrap_text=True)
 # and the two must agree exactly on what counts as a parsed reply.
 from responses import check_evidence, parse_json_response  # noqa: F811
 
-
 def field(data, key, default=""):
     if not data:
         return default
@@ -53,39 +53,59 @@ def field(data, key, default=""):
     if value is None:
         return default
     if isinstance(value, (list, tuple)):
-        return "\n".join(f"{i}. {item}" for i, item in enumerate(value, 1))
+        lines = []
+        for i, item in enumerate(value, 1):
+            if isinstance(item, dict):
+                # actions/classifications are dicts; printing them raw is why
+                # the Actions column read "{'text': ..., 'unit_id': 1}".
+                text = item.get("text") or item.get("condition") or \
+                    json.dumps(item, ensure_ascii=False)
+                unit = item.get("unit_id")
+                lines.append(f"{i}. {text}" + (f"  [{unit}]" if unit else ""))
+            else:
+                lines.append(f"{i}. {item}")
+        return "\n".join(lines)
     return str(value).strip()
 
 
 def answer_cells(record, failure):
-    """The seven answer columns for one arm."""
+    """The seven answer columns for one arm.
+
+    Reads both shapes: the nested classifications[] the prompt asks for, and
+    the flat condition/severity/disposition keys some prompt variants produce.
+    """
     if record is None:
         return [f"[FAILED] {failure or 'no record'}", "", "", "", "", "", "No"]
 
-    data = parse_json_response(record.get("response"))
+    raw = (record.get("response") or "").strip()
+    data = parse_json_response(raw)
     if data is None:
-        raw = (record.get("response") or "").strip()
-        return [
-            f"[unparsed] {raw[:300]}",
-            "",
-            "",
-            "",
-            raw or "(empty response)",
-            "",
-            "No",
-        ]
+        why = "truncated" if looks_truncated(raw) else "unparsed"
+        return [f"[{why}] {raw[:300]}", "", "", "", raw or "(empty response)", "", "No"]
+
+    rows = data.get("classifications")
+    rows = rows if isinstance(rows, list) else []
+    rows = [r for r in rows if isinstance(r, dict)]
+
+    def joined(key):
+        values = [str(r.get(key)).strip() for r in rows if r.get(key)]
+        return "; ".join(values)
+
+    condition = data.get("condition") or joined("condition")
+    severity = data.get("severity") or joined("severity")
+    disposition = (data.get("overall_disposition")
+                   or data.get("disposition")
+                   or joined("disposition"))
 
     return [
-        field(data, "condition"),
-        field(data, "severity"),
-        field(data, "disposition"),
+        condition,
+        severity,
+        disposition,
         field(data, "red_flags").replace("\n", ", "),
         field(data, "actions"),
         field(data, "evidence").replace("\n", ", "),
         "Yes",
     ]
-
-
 # ----------------------------------------------------------------------
 # AUDIT COLUMNS
 # ----------------------------------------------------------------------
@@ -155,6 +175,9 @@ def eligibility_summary(record):
 
 def load_records():
     """Most recent successful record per (vignette_id, arm)."""
+    if record.get("success") is True and record.get("json_valid") is True:
+    best[key] = record
+    
     if not config.RESULT_FILE.exists():
         raise SystemExit(f"No results file at {config.RESULT_FILE}. Run experiment.py first.")
 

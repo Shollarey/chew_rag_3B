@@ -122,9 +122,10 @@ RERANK_BATCH_SIZE = 32
 # --------------------------------------------------
 
 # Select the model to run:
-# "qwen3_8b" or "qwen2_5_14b"
+# "qwen3_8b", "qwen3_14b" or "qwen2_5_14b"
 
-ACTIVE_MODEL = "qwen2_5_14b"
+ACTIVE_MODEL = "qwen3_14b"
+# ACTIVE_MODEL = "qwen2_5_14b"
 # ACTIVE_MODEL = "qwen3_8b"
 
 # --------------------------------------------------
@@ -159,6 +160,31 @@ if ACTIVE_MODEL == "qwen3_8b":
 
     # Preserve existing Qwen3 results.
     RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "qwen3_8b"
+    RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
+    RESULT_FILE = RESULTS_DIRECTORY_MODEL / f"{RUN_NAME}.jsonl"
+
+
+elif ACTIVE_MODEL == "qwen3_14b":
+
+    LLM_MODEL = "qwen3:14b"
+    LLM_TEMPERATURE = 0.0
+
+    # Same 32k native window as the 8B, so 8192 needs no rope scaling.
+    LLM_CONTEXT_WINDOW = 8192
+
+    # Same reserve as the 8B. The 14B does not answer more briefly; it is the
+    # same flat contract quoting the same rows, so cutting this back would
+    # truncate the longest diarrhoea/malnutrition answers mid-object.
+    LLM_MAX_OUTPUT_TOKENS = 1600
+
+    # Qwen3 thinking must be off for the same reason it was off on the 8B:
+    # untouched, the model spends the entire num_predict budget thinking and
+    # returns an empty string with done_reason "length", which no schema
+    # constraining can rescue.
+    LLM_THINKING = False
+
+    # Separate Qwen3-14B results -- never overwrite the 8B or 2.5-14B runs.
+    RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "qwen3_14b"
     RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
     RESULT_FILE = RESULTS_DIRECTORY_MODEL / f"{RUN_NAME}.jsonl"
 

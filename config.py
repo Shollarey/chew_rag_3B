@@ -21,8 +21,8 @@ from pathlib import Path
 DATA_DIR = Path("data")
 STORAGE_DIR = Path("storage")
 RESULTS_DIRECTORY = Path("results")
-# RUN_NAME = "v2-m3"
-RUN_NAME = "base_export"
+RUN_NAME = "v2-m3"
+# RUN_NAME = "base_export"
 # RUN_NAME = "gte_modernbert"
 
 # Source of truth for the corpus: the typed Section Two graph.
@@ -110,8 +110,8 @@ EXPAND_OPEN_CONFLICTS = True
 # it can fix order among the rows that are already plausible without being
 # able to promote something from depth eight.
 RERANK_ENABLED = True
-RERANK_MODEL = "BAAI/bge-reranker-base"
-# RERANK_MODEL =  "BAAI/bge-reranker-v2-m3"
+# RERANK_MODEL = "BAAI/bge-reranker-base"
+RERANK_MODEL =  "BAAI/bge-reranker-v2-m3"
 # RERANK_MODEL = "Alibaba-NLP/gte-reranker-modernbert-base"
 
 RERANK_MODE = "window" if RERANK_ENABLED else "off"   # "off" | "window" | "full"

@@ -179,6 +179,10 @@ class GroqClient:
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self._api_key}",
+                # Cloudflare's bot check rejects Python-urllib's default
+                # fingerprint with a bare 403 "error code: 1010".
+                "User-Agent": "chew-rag/1.0 (OpenAI-compatible client)",
+                "Accept": "application/json",
             },
         )
 
@@ -196,6 +200,12 @@ class GroqClient:
             ):
                 self._json_object_fallback = True
                 return self.generate(prompt)
+            if error.code in (401, 403):
+                raise GenerationError(
+                    f"Groq HTTP {error.code}: {detail} "
+                    "(check GROQ_API_KEY, and remember Cloudflare may block the "
+                    "server's region/IP independently of the key)"
+                ) from error
             raise GenerationError(f"Groq HTTP {error.code}: {detail}") from error
         except urllib.error.URLError as error:
             raise GenerationError(f"Groq unreachable at {self.base}: {error}") from error

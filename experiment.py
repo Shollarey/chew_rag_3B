@@ -28,7 +28,7 @@ import pandas as pd
 
 import config
 from context_assembly import assemble_context, estimate_tokens
-from llm_client import GroqClient, OllamaClient
+from llm_client import GenerationError, GroqClient, OllamaClient
 from prompts import RESPONSE_SCHEMA, SYSTEM_PROMPT, build_prompt
 from query_expansion import expand_queries
 from responses import check_evidence, looks_truncated, parse_json_response
@@ -99,6 +99,19 @@ def require_ollama():
             f"Run:  ollama pull {config.LLM_MODEL}"
         )
 
+
+def require_groq(client):
+    """One small call before the run, so a blocked key or region costs one
+    call instead of 64. Access failures here are environmental, not schema bugs.
+    """
+    try:
+        client.generate("Reply with the single word: ok")
+    except GenerationError as error:
+        raise SystemExit(
+            f"Groq preflight failed: {error}\n"
+            "403/1010 means Cloudflare rejected the server's region or IP,\n"
+            "not that the key is malformed. Retry from an allowed network."
+        ) from error
 
 # --------------------------------------------------
 # INPUT
@@ -252,6 +265,7 @@ def main():
             base=getattr(config, "GROQ_API_BASE", "https://api.groq.com/openai/v1"),
             timeout=config.LLM_REQUEST_TIMEOUT,
         )
+        require_groq(client)
     else:
         print("\nConnecting to local model...")
         client = OllamaClient(

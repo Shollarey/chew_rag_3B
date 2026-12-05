@@ -22,6 +22,7 @@ Only the standard library is used, so this file has no requirements of its own.
 """
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -139,6 +140,7 @@ class GroqClient:
         self.schema = schema
         self.base = base.rstrip("/")
         self.timeout = timeout
+        self.max_rate_retries = 8
 
         if not api_key:
             raise GenerationError(
@@ -171,44 +173,85 @@ class GroqClient:
             }
         return body
 
-    def generate(self, prompt):
-        """Return (text, elapsed_seconds). Raises GenerationError."""
-        request = urllib.request.Request(
-            f"{self.base}/chat/completions",
-            data=json.dumps(self._body(prompt)).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._api_key}",
-                # Cloudflare's bot check rejects Python-urllib's default
-                # fingerprint with a bare 403 "error code: 1010".
-                "User-Agent": "chew-rag/1.0 (OpenAI-compatible client)",
-                "Accept": "application/json",
-            },
-        )
+    def _rate_limit_delay(self, error, detail, attempt):
+        """Groq tells us exactly when the TPM window frees up; use that
+        hint first, then fall back to capped exponential backoff. Transport
+        backoff here is separate from the experiment's one identical retry.
+        """
+        hint = error.headers.get("Retry-After") if error.headers else None
+        if hint:
+            try:
+                return min(float(hint) + 1.0, 60.0)
+            except ValueError:
+                pass
+        match = re.search(r"try again in\s+([\d.]+)\s*s", detail, re.I)
+        if match:
+            return min(float(match.group(1)) + 1.0, 60.0)
+        return min(2.0 ** (attempt + 1), 60.0)
 
-        start = time.monotonic()
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = json.loads(response.read())
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", "replace")
-            # Some Groq models reject a named schema but accept JSON mode.
-            # One retry keeps the run alive; the experiment's own parser and
-            # retry rules still apply unchanged.
-            if error.code == 400 and self.schema is not None and not getattr(
-                self, "_json_object_fallback", False
-            ):
-                self._json_object_fallback = True
-                return self.generate(prompt)
-            if error.code in (401, 403):
-                raise GenerationError(
-                    f"Groq HTTP {error.code}: {detail} "
-                    "(check GROQ_API_KEY, and remember Cloudflare may block the "
-                    "server's region/IP independently of the key)"
-                ) from error
-            raise GenerationError(f"Groq HTTP {error.code}: {detail}") from error
-        except urllib.error.URLError as error:
-            raise GenerationError(f"Groq unreachable at {self.base}: {error}") from error
+    def generate(self, prompt):
+        """Return (text, elapsed_seconds). Raises GenerationError.
+
+        HTTP 429 is retried at the transport layer with backoff. The
+        experiment's parser and its single identical retry are untouched.
+        """
+        for attempt in range(self.max_rate_retries + 1):
+            request = urllib.request.Request(
+                f"{self.base}/chat/completions",
+                data=json.dumps(self._body(prompt)).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self._api_key}",
+                    # Cloudflare's bot check rejects Python-urllib's default
+                    # fingerprint with a bare 403 "error code: 1010".
+                    "User-Agent": "chew-rag/1.0 (OpenAI-compatible client)",
+                    "Accept": "application/json",
+                },
+            )
+            start = time.monotonic()
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    payload = json.loads(response.read())
+                break
+            except urllib.error.HTTPError as error:
+                detail = error.read().decode("utf-8", "replace")
+                if error.code == 429 and attempt < self.max_rate_retries:
+                    delay = self._rate_limit_delay(error, detail, attempt)
+                    time.sleep(delay)
+                    continue
+                # Some Groq models reject a named schema but accept JSON mode.
+                # One retry keeps the run alive; the experiment's own parser and
+                # retry rules still apply unchanged.
+                if error.code == 400 and self.schema is not None and not getattr(
+                    self, "_json_object_fallback", False
+                ):
+                    self._json_object_fallback = True
+                    return self.generate(prompt)
+                if error.code in (401, 403):
+                    raise GenerationError(
+                        f"Groq HTTP {error.code}: {detail} "
+                        "(check GROQ_API_KEY, and remember Cloudflare may block the "
+                        "server's region/IP independently of the key)"
+                    ) from error
+                raise GenerationError(f"Groq HTTP {error.code}: {detail}") from error
+            except urllib.error.URLError as error:
+                raise GenerationError(f"Groq unreachable at {self.base}: {error}") from error
+        else:
+            raise GenerationError(
+                f"Groq rate limit persisted after {self.max_rate_retries} retries."
+            )
+
+        elapsed = time.monotonic() - start
+        choices = payload.get("choices") or []
+        if not choices:
+            raise GenerationError(str(payload.get("error") or "Groq returned no choices"))
+
+        choice = choices[0]
+        self.last_done_reason = choice.get("finish_reason")
+        usage = payload.get("usage") or {}
+        self.last_eval_count = usage.get("completion_tokens")
+
+        return choice.get("message", {}).get("content") or "", elapsed
 
         elapsed = time.monotonic() - start
 

@@ -110,3 +110,105 @@ class OllamaClient:
         self.last_eval_count = payload.get("eval_count")
 
         return text, elapsed
+
+
+class GroqClient:
+    """Groq OpenAI-compatible chat client, same interface as OllamaClient.
+
+    The experiment only needs generate() -> (text, elapsed) plus the two
+    diagnostics it records on each row, so the clients are interchangeable at
+    the call site. The API key is read from the environment, never stored in
+    config.py or a result file.
+    """
+
+    def __init__(
+        self,
+        model,
+        context_window,
+        temperature=0.0,
+        max_output_tokens=1600,
+        schema=None,
+        api_key=None,
+        base="https://api.groq.com/openai/v1",
+        timeout=600.0,
+    ):
+        self.model = model
+        self.context_window = context_window
+        self.temperature = temperature
+        self.max_output_tokens = max_output_tokens
+        self.schema = schema
+        self.base = base.rstrip("/")
+        self.timeout = timeout
+
+        if not api_key:
+            raise GenerationError(
+                "GROQ_API_KEY is not set. Export it before running the Groq arm."
+            )
+        self._api_key = api_key
+
+        self.last_done_reason = None
+        self.last_eval_count = None
+
+    def _body(self, prompt):
+        body = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": self.temperature,
+            "max_completion_tokens": self.max_output_tokens,
+        }
+        if getattr(self, "_json_object_fallback", False):
+            if self.schema is not None:
+                body["response_format"] = {"type": "json_object"}
+        elif self.schema is not None:
+            # No `strict` flag: RESPONSE_SCHEMA allows eligibility: null,
+            # which strict structured-output modes reject.
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "chew_decision",
+                    "schema": self.schema,
+                },
+            }
+        return body
+
+    def generate(self, prompt):
+        """Return (text, elapsed_seconds). Raises GenerationError."""
+        request = urllib.request.Request(
+            f"{self.base}/chat/completions",
+            data=json.dumps(self._body(prompt)).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._api_key}",
+            },
+        )
+
+        start = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                payload = json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")
+            # Some Groq models reject a named schema but accept JSON mode.
+            # One retry keeps the run alive; the experiment's own parser and
+            # retry rules still apply unchanged.
+            if error.code == 400 and self.schema is not None and not getattr(
+                self, "_json_object_fallback", False
+            ):
+                self._json_object_fallback = True
+                return self.generate(prompt)
+            raise GenerationError(f"Groq HTTP {error.code}: {detail}") from error
+        except urllib.error.URLError as error:
+            raise GenerationError(f"Groq unreachable at {self.base}: {error}") from error
+
+        elapsed = time.monotonic() - start
+
+        choices = payload.get("choices") or []
+        if not choices:
+            raise GenerationError(str(payload.get("error") or "Groq returned no choices"))
+
+        choice = choices[0]
+        self.last_done_reason = choice.get("finish_reason")
+        usage = payload.get("usage") or {}
+        self.last_eval_count = usage.get("completion_tokens")
+
+        return choice.get("message", {}).get("content") or "", elapsed

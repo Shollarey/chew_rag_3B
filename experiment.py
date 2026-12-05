@@ -18,6 +18,7 @@ truncated reply and a complete one look identical in the results file.
 """
 
 import json
+import os
 import urllib.request
 import uuid
 from datetime import datetime
@@ -26,7 +27,7 @@ import pandas as pd
 
 import config
 from context_assembly import assemble_context, estimate_tokens
-from llm_client import OllamaClient
+from llm_client import GroqClient, OllamaClient
 from prompts import RESPONSE_SCHEMA, SYSTEM_PROMPT, build_prompt
 from query_expansion import expand_queries
 from responses import check_evidence, looks_truncated, parse_json_response
@@ -192,7 +193,8 @@ def generate_response(client, full_prompt, attempts=2):
 # --------------------------------------------------
 
 def main():
-    require_ollama()
+    if config.LLM_PROVIDER == "ollama":
+        require_ollama()
 
     config.RESULTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
 
@@ -207,17 +209,29 @@ def main():
     completed = load_completed_pairs()
     print(f"Previously completed responses: {len(completed)}")
 
-    print("\nConnecting to local model...")
-
-    client = OllamaClient(
-        model=config.LLM_MODEL,
-        context_window=config.LLM_CONTEXT_WINDOW,
-        temperature=config.LLM_TEMPERATURE,
-        max_output_tokens=config.LLM_MAX_OUTPUT_TOKENS,
-        schema=RESPONSE_SCHEMA,
-        thinking=config.LLM_THINKING,
-        timeout=config.LLM_REQUEST_TIMEOUT,
-    )
+    if config.LLM_PROVIDER == "groq":
+        print(f"\nConnecting to Groq model {config.LLM_MODEL}...")
+        client = GroqClient(
+            model=config.LLM_MODEL,
+            context_window=config.LLM_CONTEXT_WINDOW,
+            temperature=config.LLM_TEMPERATURE,
+            max_output_tokens=config.LLM_MAX_OUTPUT_TOKENS,
+            schema=RESPONSE_SCHEMA,
+            api_key=os.environ.get("GROQ_API_KEY"),
+            base=getattr(config, "GROQ_API_BASE", "https://api.groq.com/openai/v1"),
+            timeout=config.LLM_REQUEST_TIMEOUT,
+        )
+    else:
+        print("\nConnecting to local model...")
+        client = OllamaClient(
+            model=config.LLM_MODEL,
+            context_window=config.LLM_CONTEXT_WINDOW,
+            temperature=config.LLM_TEMPERATURE,
+            max_output_tokens=config.LLM_MAX_OUTPUT_TOKENS,
+            schema=RESPONSE_SCHEMA,
+            thinking=config.LLM_THINKING,
+            timeout=config.LLM_REQUEST_TIMEOUT,
+        )
 
     print("Loading hybrid retriever (embedder, BM25, reranker)...")
     retriever = get_retriever()
@@ -228,7 +242,7 @@ def main():
         "temperature": config.LLM_TEMPERATURE,
         "max_output_tokens": config.LLM_MAX_OUTPUT_TOKENS,
         "json_mode": "schema",
-        "client": "ollama /api/chat",
+        "client": "groq /v1/chat/completions" if config.LLM_PROVIDER == "groq" else "ollama /api/chat",
     }
 
     retrieval_settings = {

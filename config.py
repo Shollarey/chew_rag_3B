@@ -12,6 +12,7 @@ preset a lie -- that is how RERANK_MODE came to be set twice, and why
 LLM_MAX_OUTPUT_TOKENS was 768 while both presets said 1400.
 """
 
+import os
 from pathlib import Path
 
 # --------------------------------------------------
@@ -122,11 +123,12 @@ RERANK_BATCH_SIZE = 32
 # --------------------------------------------------
 
 # Select the model to run:
-# "qwen3_8b", "qwen3_14b" or "qwen2_5_14b"
+# "qwen3_8b", "qwen3_14b", "qwen2_5_14b" or "groq"
 
 ACTIVE_MODEL = "qwen3_14b"
 # ACTIVE_MODEL = "qwen2_5_14b"
 # ACTIVE_MODEL = "qwen3_8b"
+# ACTIVE_MODEL = "groq"  # Groq API: set GROQ_API_KEY and optionally GROQ_MODEL
 
 # --------------------------------------------------
 # MODEL PRESETS
@@ -137,6 +139,7 @@ ACTIVE_MODEL = "qwen3_14b"
 if ACTIVE_MODEL == "qwen3_8b":
 
     LLM_MODEL = "qwen3:8b"
+    LLM_PROVIDER = "ollama"
     LLM_TEMPERATURE = 0.0
 
     # 8192, not 4096. Qwen3-8B has a 32k native window, so 8192 needs no rope
@@ -167,6 +170,7 @@ if ACTIVE_MODEL == "qwen3_8b":
 elif ACTIVE_MODEL == "qwen3_14b":
 
     LLM_MODEL = "qwen3:14b"
+    LLM_PROVIDER = "ollama"
     LLM_TEMPERATURE = 0.0
 
     # Same 32k native window as the 8B, so 8192 needs no rope scaling.
@@ -192,6 +196,7 @@ elif ACTIVE_MODEL == "qwen3_14b":
 elif ACTIVE_MODEL == "qwen2_5_14b":
 
     LLM_MODEL = "qwen2.5:14b"
+    LLM_PROVIDER = "ollama"
     LLM_TEMPERATURE = 0.0
     LLM_CONTEXT_WINDOW = 8192
     LLM_MAX_OUTPUT_TOKENS = 1600
@@ -201,6 +206,28 @@ elif ACTIVE_MODEL == "qwen2_5_14b":
     RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "qwen2_5_14b"
     RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
     RESULT_FILE = RESULTS_DIRECTORY_MODEL / "run_01.jsonl"
+
+
+elif ACTIVE_MODEL == "groq":
+
+    # Groq is an inference provider, not a model. Set GROQ_API_KEY in the
+    # environment; GROQ_MODEL names the exact model served by Groq, so the
+    # manuscript can report it precisely and the preset can change without
+    # editing config.py if Groq adds or renames a variant.
+    LLM_PROVIDER = "groq"
+    LLM_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+    GROQ_API_BASE = os.environ.get("GROQ_API_BASE", "https://api.groq.com/openai/v1")
+
+    # Same task contract as the local arms; only the transport changes.
+    LLM_TEMPERATURE = 0.0
+    LLM_CONTEXT_WINDOW = 8192
+    LLM_MAX_OUTPUT_TOKENS = 1600
+    LLM_THINKING = None
+
+    # Separate results -- never mix hosted-model runs with local ones.
+    RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "groq"
+    RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
+    RESULT_FILE = RESULTS_DIRECTORY_MODEL / f"{RUN_NAME}.jsonl"
 
 
 else:

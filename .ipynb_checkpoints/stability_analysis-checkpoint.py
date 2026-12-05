@@ -12,12 +12,12 @@ from openpyxl.utils import get_column_letter
 from responses import parse_json_response
 
 
-RESULTS_DIR = Path("results/qwen2_5_14b")
+RESULTS_DIR = Path("results/qwen3_14b")
 
 RUN_FILES = {
-    1: RESULTS_DIR / "14b_v2_m2_run1.jsonl",
-    2: RESULTS_DIR / "14b_v2_m2_run2.jsonl",
-    3: RESULTS_DIR / "14b_v2_m2_run3.jsonl",
+    1: RESULTS_DIR / "3_14b_v2-m3.jsonl",
+    2: RESULTS_DIR / "3_14b_v2-m3_run2.jsonl",
+    3: RESULTS_DIR / "3_14b_v2-m3_run3.jsonl",
 }
 
 OUTPUT_FILE = RESULTS_DIR / "qwen3_8b_stability_analysis_v2_m2.xlsx"

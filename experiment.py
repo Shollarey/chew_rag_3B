@@ -21,6 +21,7 @@ import json
 import os
 import urllib.request
 import uuid
+from pathlib import Path
 from datetime import datetime
 
 import pandas as pd
@@ -33,6 +34,36 @@ from query_expansion import expand_queries
 from responses import check_evidence, looks_truncated, parse_json_response
 from retrieval import get_retriever
 from tokens import counter_name
+
+
+# --------------------------------------------------
+# ENVIRONMENT
+# --------------------------------------------------
+
+def load_dotenv_file():
+    """Load KEY=VALUE lines from the project .env without extra packages.
+
+    Existing process variables win: an exported GROQ_API_KEY still overrides
+    the file, which is useful on a shared server. Missing file is fine for the
+    local Ollama presets. Only ugly-looking lines are parsed; comments and
+    blank lines are ignored.
+    """
+    path = Path(__file__).resolve().parent / ".env"
+    if not path.exists():
+        return
+
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+load_dotenv_file()
 
 
 # --------------------------------------------------

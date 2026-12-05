@@ -111,13 +111,14 @@ class OllamaClient:
 
         return text, elapsed
 
-class XAiClient:
-    """xAI chat client with the same interface as OllamaClient.
+
+class GroqClient:
+    """Groq OpenAI-compatible chat client, same interface as OllamaClient.
 
     The experiment only needs generate() -> (text, elapsed) plus the two
-    diagnostics it records on each row, so the two clients are interchangeable
-    at the call site. The API key is read from the environment, never stored
-    in config.py or a results file.
+    diagnostics it records on each row, so the clients are interchangeable at
+    the call site. The API key is read from the environment, never stored in
+    config.py or a result file.
     """
 
     def __init__(
@@ -128,7 +129,7 @@ class XAiClient:
         max_output_tokens=1600,
         schema=None,
         api_key=None,
-        base="https://api.x.ai/v1",
+        base="https://api.groq.com/openai/v1",
         timeout=600.0,
     ):
         self.model = model
@@ -141,7 +142,7 @@ class XAiClient:
 
         if not api_key:
             raise GenerationError(
-                "XAI_API_KEY is not set. Export it before running the grok arm."
+                "GROQ_API_KEY is not set. Export it before running the Groq arm."
             )
         self._api_key = api_key
 
@@ -159,8 +160,8 @@ class XAiClient:
             if self.schema is not None:
                 body["response_format"] = {"type": "json_object"}
         elif self.schema is not None:
-            # No `strict` flag: RESPONSE_SCHEMA deliberately allows
-            # eligibility: null, which strict structured-output modes reject.
+            # No `strict` flag: RESPONSE_SCHEMA allows eligibility: null,
+            # which strict structured-output modes reject.
             body["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
@@ -187,23 +188,23 @@ class XAiClient:
                 payload = json.loads(response.read())
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", "replace")
-            # Some xAI model versions accept JSON mode but not a named schema.
-            # One retry with {"type": "json_object"} keeps the run alive; the
-            # experiment's parser and retry rules still apply unchanged.
+            # Some Groq models reject a named schema but accept JSON mode.
+            # One retry keeps the run alive; the experiment's own parser and
+            # retry rules still apply unchanged.
             if error.code == 400 and self.schema is not None and not getattr(
                 self, "_json_object_fallback", False
             ):
                 self._json_object_fallback = True
                 return self.generate(prompt)
-            raise GenerationError(f"xAI HTTP {error.code}: {detail}") from error
+            raise GenerationError(f"Groq HTTP {error.code}: {detail}") from error
         except urllib.error.URLError as error:
-            raise GenerationError(f"xAI unreachable at {self.base}: {error}") from error
+            raise GenerationError(f"Groq unreachable at {self.base}: {error}") from error
 
         elapsed = time.monotonic() - start
 
         choices = payload.get("choices") or []
         if not choices:
-            raise GenerationError(str(payload.get("error") or "xAI returned no choices"))
+            raise GenerationError(str(payload.get("error") or "Groq returned no choices"))
 
         choice = choices[0]
         self.last_done_reason = choice.get("finish_reason")

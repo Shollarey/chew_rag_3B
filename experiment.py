@@ -27,7 +27,7 @@ import pandas as pd
 
 import config
 from context_assembly import assemble_context, estimate_tokens
-from llm_client import OllamaClient, XAiClient
+from llm_client import GroqClient, OllamaClient
 from prompts import RESPONSE_SCHEMA, SYSTEM_PROMPT, build_prompt
 from query_expansion import expand_queries
 from responses import check_evidence, looks_truncated, parse_json_response
@@ -209,16 +209,16 @@ def main():
     completed = load_completed_pairs()
     print(f"Previously completed responses: {len(completed)}")
 
-    if config.LLM_PROVIDER == "xai":
-        print(f"\nConnecting to xAI model {config.LLM_MODEL}...")
-        client = XAiClient(
+    if config.LLM_PROVIDER == "groq":
+        print(f"\nConnecting to Groq model {config.LLM_MODEL}...")
+        client = GroqClient(
             model=config.LLM_MODEL,
             context_window=config.LLM_CONTEXT_WINDOW,
             temperature=config.LLM_TEMPERATURE,
             max_output_tokens=config.LLM_MAX_OUTPUT_TOKENS,
             schema=RESPONSE_SCHEMA,
-            api_key=os.environ.get("XAI_API_KEY"),
-            base=getattr(config, "GROK_API_BASE", "https://api.x.ai/v1"),
+            api_key=os.environ.get("GROQ_API_KEY"),
+            base=getattr(config, "GROQ_API_BASE", "https://api.groq.com/openai/v1"),
             timeout=config.LLM_REQUEST_TIMEOUT,
         )
     else:
@@ -242,7 +242,7 @@ def main():
         "temperature": config.LLM_TEMPERATURE,
         "max_output_tokens": config.LLM_MAX_OUTPUT_TOKENS,
         "json_mode": "schema",
-        "client": "xai /v1/chat/completions" if config.LLM_PROVIDER == "xai" else "ollama /api/chat",
+        "client": "groq /v1/chat/completions" if config.LLM_PROVIDER == "groq" else "ollama /api/chat",
     }
 
     retrieval_settings = {

@@ -123,12 +123,12 @@ RERANK_BATCH_SIZE = 32
 # --------------------------------------------------
 
 # Select the model to run:
-# "qwen3_8b", "qwen3_14b", "qwen2_5_14b" or "grok"
+# "qwen3_8b", "qwen3_14b", "qwen2_5_14b" or "groq"
 
 ACTIVE_MODEL = "qwen3_14b"
 # ACTIVE_MODEL = "qwen2_5_14b"
 # ACTIVE_MODEL = "qwen3_8b"
-# ACTIVE_MODEL = "grok"  # xAI API: set XAI_API_KEY and optionally GROK_MODEL
+# ACTIVE_MODEL = "groq"  # Groq API: set GROQ_API_KEY and optionally GROQ_MODEL
 
 # --------------------------------------------------
 # MODEL PRESETS
@@ -208,14 +208,15 @@ elif ACTIVE_MODEL == "qwen2_5_14b":
     RESULT_FILE = RESULTS_DIRECTORY_MODEL / "run_01.jsonl"
 
 
-elif ACTIVE_MODEL == "grok":
+elif ACTIVE_MODEL == "groq":
 
-    # xAI is an API model, not a local Ollama tag. Set XAI_API_KEY in the
-    # environment; GROK_MODEL selects the exact served model id without
-    # editing this file when xAI adds or renames a variant.
-    LLM_PROVIDER = "xai"
-    LLM_MODEL = os.environ.get("GROK_MODEL", "grok-4-fast")
-    GROK_API_BASE = os.environ.get("XAI_API_BASE", "https://api.x.ai/v1")
+    # Groq is an inference provider, not a model. Set GROQ_API_KEY in the
+    # environment; GROQ_MODEL names the exact model served by Groq, so the
+    # manuscript can report it precisely and the preset can change without
+    # editing config.py if Groq adds or renames a variant.
+    LLM_PROVIDER = "groq"
+    LLM_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+    GROQ_API_BASE = os.environ.get("GROQ_API_BASE", "https://api.groq.com/openai/v1")
 
     # Same task contract as the local arms; only the transport changes.
     LLM_TEMPERATURE = 0.0
@@ -224,7 +225,7 @@ elif ACTIVE_MODEL == "grok":
     LLM_THINKING = None
 
     # Separate results -- never mix hosted-model runs with local ones.
-    RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "grok"
+    RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "groq"
     RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
     RESULT_FILE = RESULTS_DIRECTORY_MODEL / f"{RUN_NAME}.jsonl"
 

@@ -12,6 +12,7 @@ preset a lie -- that is how RERANK_MODE came to be set twice, and why
 LLM_MAX_OUTPUT_TOKENS was 768 while both presets said 1400.
 """
 
+import os
 from pathlib import Path
 
 # --------------------------------------------------
@@ -122,11 +123,12 @@ RERANK_BATCH_SIZE = 32
 # --------------------------------------------------
 
 # Select the model to run:
-# "qwen3_8b", "qwen3_14b" or "qwen2_5_14b"
+# "qwen3_8b", "qwen3_14b", "qwen2_5_14b" or "grok"
 
 ACTIVE_MODEL = "qwen3_14b"
 # ACTIVE_MODEL = "qwen2_5_14b"
 # ACTIVE_MODEL = "qwen3_8b"
+# ACTIVE_MODEL = "grok"  # xAI API: set XAI_API_KEY and optionally GROK_MODEL
 
 # --------------------------------------------------
 # MODEL PRESETS
@@ -137,6 +139,7 @@ ACTIVE_MODEL = "qwen3_14b"
 if ACTIVE_MODEL == "qwen3_8b":
 
     LLM_MODEL = "qwen3:8b"
+    LLM_PROVIDER = "ollama"
     LLM_TEMPERATURE = 0.0
 
     # 8192, not 4096. Qwen3-8B has a 32k native window, so 8192 needs no rope
@@ -167,6 +170,7 @@ if ACTIVE_MODEL == "qwen3_8b":
 elif ACTIVE_MODEL == "qwen3_14b":
 
     LLM_MODEL = "qwen3:14b"
+    LLM_PROVIDER = "ollama"
     LLM_TEMPERATURE = 0.0
 
     # Same 32k native window as the 8B, so 8192 needs no rope scaling.
@@ -192,6 +196,7 @@ elif ACTIVE_MODEL == "qwen3_14b":
 elif ACTIVE_MODEL == "qwen2_5_14b":
 
     LLM_MODEL = "qwen2.5:14b"
+    LLM_PROVIDER = "ollama"
     LLM_TEMPERATURE = 0.0
     LLM_CONTEXT_WINDOW = 8192
     LLM_MAX_OUTPUT_TOKENS = 1600
@@ -201,6 +206,27 @@ elif ACTIVE_MODEL == "qwen2_5_14b":
     RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "qwen2_5_14b"
     RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
     RESULT_FILE = RESULTS_DIRECTORY_MODEL / "run_01.jsonl"
+
+
+elif ACTIVE_MODEL == "grok":
+
+    # xAI is an API model, not a local Ollama tag. Set XAI_API_KEY in the
+    # environment; GROK_MODEL selects the exact served model id without
+    # editing this file when xAI adds or renames a variant.
+    LLM_PROVIDER = "xai"
+    LLM_MODEL = os.environ.get("GROK_MODEL", "grok-4-fast")
+    GROK_API_BASE = os.environ.get("XAI_API_BASE", "https://api.x.ai/v1")
+
+    # Same task contract as the local arms; only the transport changes.
+    LLM_TEMPERATURE = 0.0
+    LLM_CONTEXT_WINDOW = 8192
+    LLM_MAX_OUTPUT_TOKENS = 1600
+    LLM_THINKING = None
+
+    # Separate results -- never mix hosted-model runs with local ones.
+    RESULTS_DIRECTORY_MODEL = RESULTS_DIRECTORY / "grok"
+    RESULTS_DIRECTORY_MODEL.mkdir(parents=True, exist_ok=True)
+    RESULT_FILE = RESULTS_DIRECTORY_MODEL / f"{RUN_NAME}.jsonl"
 
 
 else:

@@ -1,0 +1,192 @@
+{
+  "collected_at": "2026-12-05T07:02:50.813130+00:00",
+  "hostname": "hiticollab.emory.edu",
+  "os": "Linux 6.8.0-149-generic",
+  "distribution": [
+    "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"",
+    "NAME=\"Ubuntu\""
+  ],
+  "python": "3.10.10",
+  "cpu": {
+    "model": "AMD EPYC 7302 16-Core Processor",
+    "logical_cores": 64,
+    "physical_cores": 32,
+    "threads_per_core": 2,
+    "architecture": "x86_64"
+  },
+  "memory": {
+    "total_ram_gb": 503.7,
+    "available_ram_gb": 379.6,
+    "swap_total_gb": 8.0
+  },
+  "gpu": {
+    "present": true,
+    "devices": [
+      {
+        "name": "NVIDIA RTX A6000",
+        "vram_total_mb": "49140",
+        "vram_used_mb": "1",
+        "driver": "580.173.02"
+      },
+      {
+        "name": "NVIDIA RTX A6000",
+        "vram_total_mb": "49140",
+        "vram_used_mb": "21880",
+        "driver": "580.173.02"
+      },
+      {
+        "name": "NVIDIA RTX A6000",
+        "vram_total_mb": "49140",
+        "vram_used_mb": "1",
+        "driver": "580.173.02"
+      },
+      {
+        "name": "NVIDIA RTX A6000",
+        "vram_total_mb": "49140",
+        "vram_used_mb": "1",
+        "driver": "580.173.02"
+      },
+      {
+        "name": "NVIDIA RTX A6000",
+        "vram_total_mb": "49140",
+        "vram_used_mb": "1",
+        "driver": "580.173.02"
+      },
+      {
+        "name": "NVIDIA RTX A6000",
+        "vram_total_mb": "49140",
+        "vram_used_mb": "1",
+        "driver": "580.173.02"
+      },
+      {
+        "name": "NVIDIA RTX A6000",
+        "vram_total_mb": "49140",
+        "vram_used_mb": "1",
+        "driver": "580.173.02"
+      },
+      {
+        "name": "NVIDIA RTX A6000",
+        "vram_total_mb": "49140",
+        "vram_used_mb": "1",
+        "driver": "580.173.02"
+      }
+    ]
+  },
+  "disk": {
+    "home_total_gb": 1757.3,
+    "home_free_gb": 456.6
+  },
+  "ollama": {
+    "version": "ollama version is 0.40.19",
+    "installed": {
+      "models": [
+        {
+          "tag": "qwen3:14b",
+          "size_gb": 8.64,
+          "parameter_size": "14.8B",
+          "quantization": "Q4_K_M",
+          "family": "qwen3",
+          "modified": "2026-12-04T05:48:50.654978874-05:00"
+        },
+        {
+          "tag": "qwen2.5:14b",
+          "size_gb": 8.37,
+          "parameter_size": "14.8B",
+          "quantization": "Q4_K_M",
+          "family": "qwen2",
+          "modified": "2026-12-02T02:03:58.880123832-05:00"
+        },
+        {
+          "tag": "qwen3:8b",
+          "size_gb": 4.87,
+          "parameter_size": "8.2B",
+          "quantization": "Q4_K_M",
+          "family": "qwen3",
+          "modified": "2026-12-02T01:52:07.816810683-05:00"
+        }
+      ]
+    },
+    "running": "NAME    ID    SIZE    PROCESSOR    CONTEXT    RUNNER    UNTIL"
+  },
+  "libraries": {
+    "numpy": "2.2.6",
+    "pandas": "2.3.3",
+    "torch": "2.14.1+cu130",
+    "sentence-transformers": "6.3.0",
+    "transformers": "5.20.2",
+    "rank-bm25": "installed",
+    "openpyxl": "3.1.5",
+    "tiktoken": "0.14.0"
+  },
+  "benchmark": {
+    "qwen3:8b": {
+      "num_gpu": 0,
+      "cold": {
+        "wall_seconds": 16.68,
+        "load_seconds": 7.18,
+        "prompt_tokens": 24,
+        "prompt_eval_seconds": 0.37,
+        "output_tokens": 128,
+        "eval_seconds": 9.12,
+        "output_tokens_per_second": 14.03,
+        "done_reason": "length"
+      },
+      "warm": {
+        "wall_seconds": 8.52,
+        "load_seconds": 0.0,
+        "prompt_tokens": 24,
+        "prompt_eval_seconds": 0.06,
+        "output_tokens": 128,
+        "eval_seconds": 8.44,
+        "output_tokens_per_second": 15.17,
+        "done_reason": "length"
+      }
+    },
+    "qwen3:14b": {
+      "num_gpu": 0,
+      "cold": {
+        "wall_seconds": 27.87,
+        "load_seconds": 11.61,
+        "prompt_tokens": 24,
+        "prompt_eval_seconds": 0.83,
+        "output_tokens": 128,
+        "eval_seconds": 15.43,
+        "output_tokens_per_second": 8.3,
+        "done_reason": "length"
+      },
+      "warm": {
+        "wall_seconds": 14.21,
+        "load_seconds": 0.0,
+        "prompt_tokens": 24,
+        "prompt_eval_seconds": 0.1,
+        "output_tokens": 128,
+        "eval_seconds": 14.09,
+        "output_tokens_per_second": 9.09,
+        "done_reason": "length"
+      }
+    },
+    "qwen2.5:14b": {
+      "num_gpu": 0,
+      "cold": {
+        "wall_seconds": 32.1,
+        "load_seconds": 13.45,
+        "prompt_tokens": 43,
+        "prompt_eval_seconds": 1.13,
+        "output_tokens": 128,
+        "eval_seconds": 17.51,
+        "output_tokens_per_second": 7.31,
+        "done_reason": "length"
+      },
+      "warm": {
+        "wall_seconds": 16.94,
+        "load_seconds": 0.0,
+        "prompt_tokens": 43,
+        "prompt_eval_seconds": 0.13,
+        "output_tokens": 128,
+        "eval_seconds": 16.78,
+        "output_tokens_per_second": 7.63,
+        "done_reason": "length"
+      }
+    }
+  }
+}

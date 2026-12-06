@@ -1,0 +1,82 @@
+{
+  "collected_at": "2026-12-05T22:44:58.405461+00:00",
+  "hostname": "DESKTOP-RDFO0P2",
+  "os": "Windows 10",
+  "distribution": [],
+  "python": "3.14.5",
+  "cpu": {
+    "model": "Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz",
+    "logical_cores": 4,
+    "physical_cores": null,
+    "threads_per_core": null,
+    "architecture": "AMD64"
+  },
+  "memory": {
+    "total_ram_gb": 0.0,
+    "available_ram_gb": 0.0,
+    "swap_total_gb": 0.0
+  },
+  "gpu": {
+    "present": false,
+    "devices": []
+  },
+  "disk": {
+    "home_total_gb": 237.8,
+    "home_free_gb": 53.7
+  },
+  "ollama": {
+    "version": "ollama version is 0.40.21",
+    "installed": {
+      "models": [
+        {
+          "tag": "qwen3:8b",
+          "size_gb": 4.87,
+          "parameter_size": "8.2B",
+          "quantization": "Q4_K_M",
+          "family": "qwen3",
+          "modified": "2026-12-01T23:55:12.5004194+01:00"
+        },
+        {
+          "tag": "qwen2.5:3b-instruct",
+          "size_gb": 1.8,
+          "parameter_size": "3.1B",
+          "quantization": "Q4_K_M",
+          "family": "qwen2",
+          "modified": "2026-11-28T14:27:42.3176733+01:00"
+        },
+        {
+          "tag": "nomic-embed-text:latest",
+          "size_gb": 0.26,
+          "parameter_size": "137M",
+          "quantization": "F16",
+          "family": "nomic-bert",
+          "modified": "2026-11-27T12:26:30.0242741+01:00"
+        },
+        {
+          "tag": "qwen2.5:1.5b",
+          "size_gb": 0.92,
+          "parameter_size": "1.5B",
+          "quantization": "Q4_K_M",
+          "family": "qwen2",
+          "modified": "2026-11-08T13:09:13.9708643+01:00"
+        }
+      ]
+    },
+    "running": "NAME    ID    SIZE    PROCESSOR    CONTEXT    RUNNER    UNTIL"
+  },
+  "libraries": {
+    "numpy": "2.4.6",
+    "pandas": null,
+    "torch": null,
+    "sentence-transformers": null,
+    "transformers": null,
+    "rank-bm25": null,
+    "openpyxl": null,
+    "tiktoken": null
+  },
+  "benchmark": {
+    "brewkeg-nanob": {
+      "error": "not installed"
+    }
+  }
+}

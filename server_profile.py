@@ -4,7 +4,7 @@ Run this on the server that hosts Ollama, from the project root:
 
     python server_profile.py                     # hardware + Ollama inventory only
     python server_profile.py --bench             # + CPU-only inference benchmark
-    python server_profile.py --bench --models qwen3:8b qwen3:14b qwen2.5:14b
+    python server_profile.py --bench --models qwen3:8b 
 
 Writes server_profile.json (machine-readable, for the methods section) and
 prints a readable summary. Standard library only, so it runs before the
@@ -86,9 +86,13 @@ def cpu_info():
 
     logical = os.cpu_count()
 
-    # Physical cores are not the same as siblings-with-hyperthreading, and the
-    # distinction matters for a "runs on ordinary hardware" claim, so read it
-    # from sysfs when it is there.
+    # Windows laptops have no /proc; ask the platform directly.
+    if not model and platform.system() == "Windows":
+        model = run(
+            "powershell", "-NoProfile", "-Command",
+            "(Get-WmiObject Win32_Processor).Name",
+        )
+
     physical = None
     siblings = None
     core_ids = set()
@@ -100,7 +104,6 @@ def cpu_info():
             core_ids.add((package, line.split(":", 1)[1].strip()))
     if core_ids:
         physical = len(core_ids)
-
     if logical:
         siblings = logical // physical if physical else None
 
@@ -121,6 +124,16 @@ def memory_info():
         parts = rest.split()
         if parts and parts[0].isdigit():
             fields[key.strip()] = int(parts[0])  # kB
+
+    if not fields and platform.system() == "Windows":
+        total = run(
+            "powershell", "-NoProfile", "-Command",
+            "[math]::Round((Get-WmiObject Win32_ComputerSystem).TotalPhysicalMemory/1MB,0)",
+        )
+        try:
+            fields["MemTotal"] = int(float(total))
+        except (TypeError, ValueError):
+            pass
 
     # Swap is reported because a model that only fits when paging is not
     # "running" on that machine in any useful sense.
@@ -244,7 +257,7 @@ def unload(model):
     time.sleep(3)
 
 
-def one_call(model, num_gpu):
+def one_call(model, num_gpu, ctx=8192):
     """One schema-free chat call, returning Ollama's own timing counters."""
     started = time.monotonic()
     payload = post("/api/chat", {
@@ -254,7 +267,7 @@ def one_call(model, num_gpu):
         "options": {
             "temperature": 0,
             "num_predict": 128,
-            "num_ctx": 8192,
+            "num_ctx": ctx,
             "num_gpu": num_gpu,
         },
     })
@@ -283,17 +296,17 @@ def one_call(model, num_gpu):
     }
 
 
-def benchmark(model, num_gpu=0):
+def benchmark(model, num_gpu=0, ctx=8192):
     print(f"  {model}: unloading...")
     unload(model)
 
     print(f"  {model}: cold call (num_gpu={num_gpu})...")
-    cold = one_call(model, num_gpu)
+    cold = one_call(model, num_gpu, ctx)
 
     print(f"  {model}: warm call...")
-    warm = one_call(model, num_gpu)
+    warm = one_call(model, num_gpu, ctx)
 
-    return {"num_gpu": num_gpu, "cold": cold, "warm": warm}
+    return {"num_gpu": num_gpu, "ctx": ctx, "cold": cold, "warm": warm}
 
 
 # --------------------------------------------------
@@ -318,6 +331,12 @@ def main():
         type=int,
         default=0,
         help="num_gpu for the benchmark; 0 forces CPU-only (default)",
+    )
+    parser.add_argument(
+        "--ctx",
+        type=int,
+        default=8192,
+        help="num_ctx for the benchmark; lower on low-RAM laptops",
     )
     parser.add_argument(
         "--out",
@@ -356,7 +375,7 @@ def main():
                 results[model] = {"error": "not installed"}
                 continue
             try:
-                results[model] = benchmark(model, num_gpu=args.gpu)
+                results[model] = benchmark(model, num_gpu=args.gpu, ctx=args.ctx)
             except Exception as error:
                 results[model] = {"error": str(error)}
                 print(f"  {model}: failed ({error})")
